@@ -1,4 +1,8 @@
 # GAM MCP Server
+![Python 3.13](https://img.shields.io/badge/Python-3.13-3670A0?style=for-the-badge&logoColor=ffdd54&style=plastic)
+![License](https://img.shields.io/badge/license-MIT-red?style=for-the-badge&logo=github&logoColor=white&style=plastic)
+
+
 
 This is a Model Context Protocol (MCP) server that empowers an AI IDE, terminal, or agent to perform administrative actions on Google Workspace using an existing local installation of [GAM7](https://github.com/GAM-team/GAM).
 
