@@ -1,3 +1,14 @@
+# This resource guide is derived from the GAM7 project documentation:
+# https://github.com/GAM-team/GAM/wiki/Bulk-Processing
+# Copyright (C) GAM-team and contributors
+# Licensed under the Apache License, Version 2.0
+# https://www.apache.org/licenses/LICENSE-2.0
+#
+# Modifications: Condensed and reformatted as an MCP resource reference.
+# This file (including modifications) is distributed under MIT License,
+# with the above Apache-2.0 attribution preserved for the original documentation content.
+
+
 # resources/bulk_processing.py
 
 def register(mcp):

@@ -77,3 +77,10 @@ If you have published this package to PyPI or installed it globally via `uv tool
 The server exposes the following tools:
 
 - `run_gam_command(args: list[str])`: Executes a GAM command. Provide the arguments as a list of strings. For example: `["info", "domain"]` will execute `gam info domain`. It returns the standard output and standard error from the execution.
+
+## Acknowledgements
+
+This project uses documentation derived from the
+[GAM7 project](https://github.com/GAM-team/GAM),
+which is licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+GAM MCP Server is not affiliated with or endorsed by the GAM-team.
