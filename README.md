@@ -40,7 +40,7 @@ If you've cloned this repository locally, you can use `uv run`:
 ```json
 {
   "mcpServers": {
-    "gam": {
+    "gamcp": {
       "command": "/absolute/path/to/uv",
       "args": [
         "--directory",
@@ -60,8 +60,8 @@ If you have published this package to PyPI or installed it globally via `uv tool
 ```json
 {
   "mcpServers": {
-    "gam": {
-      "command": "uvx",
+    "gamcp": {
+      "command": "/absolute/path/to/.local/bin/uvx",
       "args": [
         "gamcp"
       ]

@@ -1,6 +1,8 @@
 # Need to know
 TODO.md
 PYPI-PUBLISH.md
+demo-case.md
+demo-case.log
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
