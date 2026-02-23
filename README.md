@@ -10,7 +10,7 @@ This is a Model Context Protocol (MCP) server that empowers an AI IDE, terminal,
 
 ## Prerequisites
 - **Python 3.10+** (managed via `uv` or installed globally)
-- **GAM7**: Installed and fully authenticated with a `client_secrets.json` and `oauth2.txt`/`oauth2service.json`.
+- [**GAM7**](https://github.com/GAM-team/GAM): Installed and fully authenticated with a `client_secrets.json` and `oauth2.txt`/`oauth2service.json`.
 - **uv**: The ultra-fast Python package installer and resolver.
 
 ## Environment Variables
