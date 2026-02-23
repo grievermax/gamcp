@@ -61,7 +61,7 @@ If you have published this package to PyPI or installed it globally via `uv tool
 {
   "mcpServers": {
     "gamcp": {
-      "command": "/absolute/path/to/.local/bin/uvx",
+      "command": "/absolute/path_to/.local/bin/uvx",
       "args": [
         "gamcp"
       ]
