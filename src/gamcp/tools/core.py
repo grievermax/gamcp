@@ -1,7 +1,7 @@
 import os
 from typing import Literal
 
-from gam_mcp.gam_runner import GAM_EXECUTABLE_PATH, execute_gam
+from gamcp.gam_runner import GAM_EXECUTABLE_PATH, execute_gam
 
 def run_gam_command_func(args: list[str]) -> str:
     """

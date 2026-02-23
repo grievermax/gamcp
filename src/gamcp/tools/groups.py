@@ -1,6 +1,6 @@
 from typing import Optional
 
-from gam_mcp.gam_runner import execute_gam
+from gamcp.gam_runner import execute_gam
 
 def register(mcp):
 

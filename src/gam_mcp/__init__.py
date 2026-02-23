@@ -1,1 +1,0 @@
-# gam_mcp package

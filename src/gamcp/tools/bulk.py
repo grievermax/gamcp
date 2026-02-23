@@ -1,5 +1,5 @@
-from gam_mcp.gam_runner import execute_gam
-from gam_mcp.tools.core import build_bulk_gam_command
+from gamcp.gam_runner import execute_gam
+from gamcp.tools.core import build_bulk_gam_command
 
 def register(mcp):
 

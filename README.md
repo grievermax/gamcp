@@ -1,7 +1,7 @@
 # GAM MCP Server
 ![Python 3.13](https://img.shields.io/badge/Python-3.13-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54&style=plastic)
-[![License](https://img.shields.io/badge/license-MIT-red?style=for-the-badge&logo=github&logoColor=white&style=plastic)](https://github.com/ktibbs9417/gam-mcp/blob/main/LICENSE)
-[![PyPI version](https://img.shields.io/pypi/v/gam-mcp.svg?style=for-the-badge&logo=pypi&logoColor=green&style=plastic)](https://pypi.org/project/gam-mcp/)
+[![License](https://img.shields.io/badge/license-MIT-red?style=for-the-badge&logo=github&logoColor=white&style=plastic)](https://github.com/ktibbs9417/gamcp/blob/main/LICENSE)
+[![PyPI version](https://img.shields.io/pypi/v/gamcp.svg?style=for-the-badge&logo=pypi&logoColor=green&style=plastic)](https://pypi.org/project/gamcp/)
 
 
 
@@ -25,7 +25,7 @@ The server relies on the following environment variables to locate and run your 
 To run the server with `uv`:
 
 ```bash
-uv run src/gam_mcp/server.py
+uv run src/gamcp/server.py
 ```
 
 ### Usage with Claude Desktop
@@ -44,9 +44,9 @@ If you've cloned this repository locally, you can use `uv run`:
       "command": "/absolute/path/to/uv",
       "args": [
         "--directory",
-        "/absolute/path/to/gam-mcp",
+        "/absolute/path/to/gamcp",
         "run",
-        "src/gam_mcp/server.py"
+        "src/gamcp/server.py"
       ]
     }
   }
@@ -63,7 +63,7 @@ If you have published this package to PyPI or installed it globally via `uv tool
     "gam": {
       "command": "uvx",
       "args": [
-        "gam-mcp"
+        "gamcp"
       ]
     }
   }

@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "gam-mcp"
+name = "gamcp"
 version = "0.1.0"
 description = "An MCP server to interact with GAM7 for Google Workspace administration"
 readme = "README.md"
@@ -23,9 +23,9 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ktibbs9417/gam-mcp"
-Repository = "https://github.com/ktibbs9417/gam-mcp.git"
-Issues = "https://github.com/ktibbs9417/gam-mcp/issues"
+Homepage = "https://github.com/ktibbs9417/gamcp"
+Repository = "https://github.com/ktibbs9417/gamcp.git"
+Issues = "https://github.com/ktibbs9417/gamcp/issues"
 
 [project.scripts]
-gam-mcp = "gam_mcp.server:main"
+gamcp = "gamcp.server:main"
