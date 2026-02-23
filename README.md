@@ -74,10 +74,40 @@ If you have published this package to PyPI or installed it globally via `uv tool
 
 ## Tools
 
-The server exposes the following tools:
+The server exposes a comprehensive suite of tools organized by functional area:
 
-- `run_gam_command(args: list[str])`: Executes a GAM command. Provide the arguments as a list of strings. For example: `["info", "domain"]` will execute `gam info domain`. It returns the standard output and standard error from the execution.
+### Core Operations
+- `run_gam_command(args: list[str])`: Executes raw GAM commands. Provide arguments as a list of strings (e.g., `["info", "domain"]`). Returns standard output and standard error.
+- `validate_gam_command(args: list[str])`: Validates the structure of a proposed GAM command without executing it.
 
+### Bulk Processing
+- `build_bulk_gam_command(...)`: Constructs a GAM bulk processing command from structured inputs without executing it.
+- `bulk_process_from_sheet(...)`: Executes a GAM bulk command using a Google Sheet as the data source.
+
+### Google Drive
+- `migrate_folder_to_shared_drive(...)`: Migrates a Google Drive folder to a Shared Drive.
+- `get_permissions_to_sheet(...)`: Retrieves file/folder/shared drive permissions and writes them to a Google Sheet.
+
+### Calendar
+- `transfer_calendar_event(...)`: Transfers a calendar event from one user to another.
+
+### Groups
+- `create_collaborative_inbox_group(...)`: Creates a new Google Group configured as a Collaborative Inbox.
+- `get_group_permissions_to_sheet(...)`: Retrieves group members and their roles, outputting to a Google Sheet.
+
+### Users
+- `create_gws_user(...)`: Creates a new Google Workspace user.
+- `identify_workspace_entity(identifier: str)`: Identifies a Workspace entity (user, group, alias, etc.) by its email or ID.
+
+### Reports
+- `get_gmail_log_events(...)`: Retrieves Gmail log events and optionally writes them to a Google Sheet.
+- `get_user_email_count_to_sheet(...)`: Retrieves email counts for specific labels across multiple users.
+
+## Resources
+
+The server provides the following resources:
+
+- `gam://bulk-processing-guide`: A reference guide for constructing GAM bulk processing commands. Includes details on source types, processing modes, column substitution syntax, and batch file directives.
 ## Acknowledgements
 
 This project uses documentation derived from the
