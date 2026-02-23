@@ -1,6 +1,8 @@
 # GAM MCP Server
-![Python 3.13](https://img.shields.io/badge/Python-3.13-3670A0?style=for-the-badge&logoColor=ffdd54&style=plastic)
-![License](https://img.shields.io/badge/license-MIT-red?style=for-the-badge&logo=github&logoColor=white&style=plastic)
+![Python 3.13](https://img.shields.io/badge/Python-3.13-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54&style=plastic)
+[![License](https://img.shields.io/badge/license-MIT-red?style=for-the-badge&logo=github&logoColor=white&style=plastic)](https://github.com/ktibbs9417/gam-mcp/blob/main/LICENSE)
+[![PyPI version](https://img.shields.io/pypi/v/gam-mcp.svg?style=for-the-badge&logo=pypi&logoColor=green&style=plastic)](https://pypi.org/project/gam-mcp/)
+
 
 
 
