@@ -83,7 +83,7 @@ def execute_gam(args: list[str], max_output_lines: int = 200) -> str:
     if GAM_CFG_DIR:
         env["GAMCFGDIR"] = GAM_CFG_DIR
     try:
-        result = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+        result = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
         output = []
         if result.stdout:
             lines = result.stdout.strip().splitlines()
