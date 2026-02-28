@@ -29,3 +29,137 @@ Issues = "https://github.com/ktibbs9417/gamcp/issues"
 
 [project.scripts]
 gamcp = "gamcp.server:main"
+
+[tool.hatch.build.targets.sdist]
+exclude = [
+  # Project-specific docs/notes
+  "TODO.md",
+  "PYPI-PUBLISH.md",
+  "demo-case.md",
+  "demo-case.log",
+  "demo-client-output.md",
+
+  # Byte-compiled files
+  "__pycache__/",
+  "*.py[codz]",
+  "*$py.class",
+  "*.so",
+
+  # Build/packaging artifacts
+  "build/",
+  "dist/",
+  "*.egg-info/",
+  "*.egg",
+  "MANIFEST",
+
+  # Test/coverage
+  ".tox/",
+  ".nox/",
+  ".coverage",
+  ".coverage.*",
+  ".cache",
+  "htmlcov/",
+  "coverage.xml",
+  "*.cover",
+  ".hypothesis/",
+  ".pytest_cache/",
+
+  # Environments
+  ".env",
+  ".envrc",
+  ".venv/",
+  "venv/",
+  "env/",
+
+  # Type checkers and linters
+  ".mypy_cache/",
+  ".dmypy.json",
+  "dmypy.json",
+  ".pyre/",
+  ".pytype/",
+  ".ruff_cache/",
+
+  # Tools
+  ".pdm-python",
+  ".pdm-build/",
+  ".pixi/",
+  "__pypackages__/",
+  ".pypirc",
+  "cython_debug/",
+  ".abstra/",
+  ".cursorignore",
+  ".cursorindexingignore",
+
+  # Jupyter / IPython
+  ".ipynb_checkpoints/",
+  "profile_default/",
+  "ipython_config.py",
+
+  # Logs
+  "*.log",
+  "pip-log.txt",
+  "pip-delete-this-directory.txt",
+]
+
+[tool.hatch.build.targets.wheel]
+exclude = [
+  # Project-specific docs/notes
+  "TODO.md",
+  "PYPI-PUBLISH.md",
+  "demo-case.md",
+  "demo-case.log",
+  "demo-client-output.md",
+
+  # Byte-compiled files
+  "__pycache__/",
+  "*.py[codz]",
+  "*$py.class",
+  "*.so",
+
+  # Test/coverage
+  ".tox/",
+  ".nox/",
+  ".coverage",
+  ".coverage.*",
+  ".cache",
+  "htmlcov/",
+  "coverage.xml",
+  "*.cover",
+  ".hypothesis/",
+  ".pytest_cache/",
+
+  # Environments
+  ".env",
+  ".envrc",
+  ".venv/",
+  "venv/",
+  "env/",
+
+  # Type checkers and linters
+  ".mypy_cache/",
+  ".dmypy.json",
+  "dmypy.json",
+  ".pyre/",
+  ".pytype/",
+  ".ruff_cache/",
+
+  # Tools
+  ".pdm-python",
+  ".pdm-build/",
+  ".pixi/",
+  "__pypackages__/",
+  ".pypirc",
+  "cython_debug/",
+  ".abstra/",
+  ".cursorignore",
+  ".cursorindexingignore",
+
+  # Jupyter / IPython
+  ".ipynb_checkpoints/",
+  "profile_default/",
+  "ipython_config.py",
+
+  # Logs
+  "*.log",
+  "pip-log.txt",
+]
