@@ -1,5 +1,6 @@
 import os
 import shutil
+import subprocess
 
 def find_gam_executable() -> str:
     """Attempt to find the GAM executable in common locations or system PATH."""
@@ -77,28 +78,41 @@ def execute_gam(args: list[str], max_output_lines: int = 200) -> str:
     Truncates stdout at max_output_lines to prevent context overflow.
     Always includes stderr for error visibility.
     """
-    import subprocess, os
     cmd = [GAM_EXECUTABLE_PATH] + args
     env = os.environ.copy()
     if GAM_CFG_DIR:
         env["GAMCFGDIR"] = GAM_CFG_DIR
+        
     try:
-        result = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
-        output = []
+        result = subprocess.run(
+            cmd, 
+            env=env, 
+            capture_output=True, 
+            text=True, 
+            check=False, 
+            stdin=subprocess.DEVNULL
+        )
+        
+        output_parts = []
         if result.stdout:
-            lines = result.stdout.strip().splitlines()
-            if len(lines) > max_output_lines:
-                lines = lines[:max_output_lines]
-                lines.append(
+            stdout_lines = result.stdout.strip().splitlines()
+            if len(stdout_lines) > max_output_lines:
+                truncated_lines = stdout_lines[:max_output_lines]
+                truncated_lines.append(
                     f"\n[OUTPUT TRUNCATED: showing first {max_output_lines} lines. "
                     f"Use redirect to a Google Sheet for full results.]"
                 )
-            output.append("STDOUT:\n" + "\n".join(lines))
+                output_parts.append("STDOUT:\n" + "\n".join(truncated_lines))
+            else:
+                output_parts.append("STDOUT:\n" + "\n".join(stdout_lines))
+                
         if result.stderr:
-            output.append(f"STDERR:\n{result.stderr.strip()}")
-        if not output:
+            output_parts.append(f"STDERR:\n{result.stderr.strip()}")
+            
+        if not output_parts:
             return f"Command completed with exit code {result.returncode}, no output produced."
-        return "\n\n".join(output)
+            
+        return "\n\n".join(output_parts)
     except FileNotFoundError:
         return f"ERROR: GAM executable not found at '{GAM_EXECUTABLE_PATH}'."
     except Exception as e:
