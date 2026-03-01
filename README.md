@@ -28,7 +28,7 @@ To run the server with `uv`:
 uv run src/gamcp/server.py
 ```
 
-### Usage with Claude Desktop
+### Usage with Claude Desktop, Gemini Enterprise, or other MCP clients
 
 Add the following to your `claude_desktop_config.json`:
 
