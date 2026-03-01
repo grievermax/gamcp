@@ -554,7 +554,6 @@ def register(mcp):
         result = execute_gam(args)
         return f"Migration move completed.\n\n{result}"
 
-
     # -----------------------------------------------------------------------
     # Step 12 — Reapply user/group permissions
     # -----------------------------------------------------------------------
