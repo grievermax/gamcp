@@ -7,7 +7,7 @@
 - **Package name:** `gamcp`
 - **Entry point:** `gamcp.server:main`
 - **Transport:** stdio (designed for MCP-compatible clients like Claude Desktop)
-- **Python:** ≥ 3.13 | **Dependency:** `mcp >= 1.26.0`
+- **Python:** ≥ 3.10 | **Dependency:** `mcp >= 1.26.0`
 
 ---
 
