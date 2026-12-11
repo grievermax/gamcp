@@ -170,7 +170,8 @@ def register(server: FastMCP) -> None:
         users, groups, memberships and units use their stable Google ID. Use parent
         with group membership and user/group email aliases. User name fields are
         givenName and familyName. Suspension is a user update with suspended true
-        or false. The administrator reviews and signs the returned proposal JSON.
+        or false. Submit the exact returned JSON for Workday review when connected,
+        or have the configured administrator review and sign it with SSHSIG.
         """
         request = build_request(change)
         now = datetime.now(timezone.utc)

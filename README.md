@@ -40,3 +40,7 @@ The separate administrator executor uses credentials and an audit database under
 Use `uv sync --locked` to install the dependencies. Set `GAM_EXECUTABLE_PATH` and `GAM_CFG_DIR` to the local GAM executable and its read-only OAuth profile, then run `uv run gamcp` for stdio.
 
 Based on [GAMCP](https://github.com/ktibbs9417/gamcp), which uses [GAM7](https://github.com/GAM-team/GAM). See the [MIT license](./LICENSE).
+
+## Workday approvals
+
+The optional Workday broker accepts immutable directory proposals and verified owner decisions. A separate polling executor verifies Ed25519 receipts before using its Google write profile. See the [architecture](architecture.md), [operator runbook](docs/workday-operations.md), and [agent guidance](AGENTS.md).

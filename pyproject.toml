@@ -13,6 +13,10 @@ authors = [
     { name = "Korey Tibbs", email = "ktibbs9417@gmail.com" }
 ]
 dependencies = [
+    "cryptography>=42",
+    "httpx>=0.27,<1",
+    "pydantic>=2,<3",
+    "starlette>=0.38,<2",
     "google-auth[requests]>=2,<3",
     "mcp>=1.26.0,<2",
     "pyjwt[crypto]>=2.11.0,<3",
@@ -33,6 +37,8 @@ Issues = "https://github.com/ktibbs9417/gamcp/issues"
 [project.scripts]
 gamcp = "gamcp.server:main"
 gamcp-admin = "gamcp.approval:main"
+gamcp-approval-broker = "gamcp.hub.broker:main"
+gamcp-workday-executor = "gamcp.hub.worker:main"
 
 [tool.hatch.build.targets.sdist]
 exclude = [

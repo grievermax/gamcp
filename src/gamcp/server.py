@@ -37,6 +37,10 @@ def build_server(public_host: str | None = None) -> FastMCP:
     if report_profile and (Path(report_profile) / "oauth2.txt").is_file():
         register_reports(server, AdminAPI(report_profile, REPORT_SCOPES))
     register_changes(server)
+    producer_config = os.environ.get("GAMCP_APPROVAL_PRODUCER_CONFIG")
+    if producer_config:
+        from gamcp.hub.client import register as register_producer
+        register_producer(server, producer_config)
     return server
 
 

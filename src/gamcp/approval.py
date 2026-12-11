@@ -24,6 +24,10 @@ NAMESPACE = "ghufran-gamcp-directory"
 def read_proposal(path: Path) -> Proposal:
     with path.open("rb") as source:
         raw = source.read(32_769)
+    return validate_proposal(raw)
+
+
+def validate_proposal(raw: bytes) -> Proposal:
     if len(raw) > 32_768:
         raise ToolError("Approval proposal exceeds the size limit")
     proposal = Proposal.model_validate_json(raw)
@@ -52,8 +56,7 @@ def verify_signature(proposal: Proposal, signature: Path, trust_file: Path = TRU
         raise ToolError("The proposal signature did not match the configured approver")
 
 
-def execute(proposal: Proposal, signature: Path, api: AdminAPI, ledger: Path) -> None:
-    verify_signature(proposal, signature)
+def check_google_policy(proposal: Proposal, api: AdminAPI) -> None:
     request = build_request(proposal.change)
     tenant = api.request("GET", "directory/v1/customers/my_customer").get("customerDomain")
     if tenant != proposal.tenant:
@@ -67,6 +70,12 @@ def execute(proposal: Proposal, signature: Path, api: AdminAPI, ledger: Path) ->
         if target.get("isAdmin") or target.get("isDelegatedAdmin") or target.get("primaryEmail", "").casefold() == APPROVER:
             raise ToolError("Protected administrator accounts require the Google Admin console")
 
+
+def execute(proposal: Proposal, signature: Path, api: AdminAPI, ledger: Path) -> None:
+    verify_signature(proposal, signature)
+    check_google_policy(proposal, api)
+    change = proposal.change
+    request = build_request(change)
     body = request.body.copy()
     with sqlite3.connect(ledger) as connection:
         connection.execute("""CREATE TABLE IF NOT EXISTS approvals (

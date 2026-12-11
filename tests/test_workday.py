@@ -1,0 +1,649 @@
+import copy
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+import jwt
+from cryptography.fernet import Fernet
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from mcp.server.fastmcp.exceptions import ToolError
+from starlette.testclient import TestClient
+
+from gamcp import approval
+from gamcp.changes import DirectoryChange, Proposal
+from gamcp.google_api import GoogleRejected
+from gamcp.hub import broker, store, worker
+from gamcp.hub.protocol import (
+    BFF,
+    DECISIONS,
+    PREFIX,
+    Artifact,
+    Submission,
+    canonical,
+    digest,
+    now,
+)
+from gamcp.hub.registry import DIRECTORY, Registry, Workflow
+
+
+class LocalClient:
+    def __init__(self, http, token):
+        self.http = http
+        self.token = token
+        self.lose_result = False
+
+    def request(self, method, path):
+        resp = self.http.request(
+            method, PREFIX + path, headers={"Authorization": "Bearer " + self.token}
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    def post(self, path, data):
+        resp = self.http.post(
+            PREFIX + path, json=data, headers={"Authorization": "Bearer " + self.token}
+        )
+        resp.raise_for_status()
+        if self.lose_result and path.endswith("/result"):
+            self.lose_result = False
+            raise ConnectionError("lost response")
+        return resp.json()
+
+
+class Google:
+    def __init__(self):
+        self.calls = []
+        self.failure = None
+
+    def request(self, method, path, **kwargs):
+        if method == "GET":
+            return {"customerDomain": "darulghufran.org"}
+        self.calls.append((method, path, kwargs.get("body")))
+        if self.failure:
+            raise self.failure
+        return {}
+
+
+class WorkdayTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        signing = Ed25519PrivateKey.generate()
+        self.config = {
+            "database": str(self.directory / "broker.db"),
+            "kid": "test",
+            "owner_subject": "site-user-1",
+            "receipt_private_key": signing.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            ).decode(),
+            "trusted_keys": {
+                "test": signing.public_key()
+                .public_bytes(
+                    serialization.Encoding.PEM,
+                    serialization.PublicFormat.SubjectPublicKeyInfo,
+                )
+                .decode()
+            },
+            "pickup_key": Fernet.generate_key().decode(),
+        }
+        for role in ("producer", "executor", "bff"):
+            self.config[role + "_token"] = os.urandom(32).hex()
+        self.config["bff_signing_key"] = os.urandom(32).hex()
+        self.http = TestClient(broker.application(self.config))
+        self.addCleanup(self.http.close)
+        self.client = LocalClient(self.http, self.config["executor_token"])
+        self.api = Google()
+        self.ledger = self.directory / "approvals.db"
+        worker.journal(self.ledger)
+        user = DirectoryChange(
+            resource="user",
+            operation="create",
+            values={
+                "givenName": "Sample",
+                "familyName": "Person",
+                "orgUnitPath": "/",
+                "primaryEmail": "synthetic@example.invalid",
+            },
+        )
+        member = DirectoryChange(
+            resource="member",
+            operation="create",
+            parent="GROUP_ID",
+            values={"email": "synthetic@example.invalid", "role": "MEMBER"},
+        )
+        self.user, self.member = [
+            Proposal(
+                proposal_id=uuid4(),
+                requested_by="local-stdio",
+                created_at=now() - timedelta(seconds=1),
+                expires_at=now() + timedelta(minutes=29),
+                change=change,
+            )
+            for change in [user, member]
+        ]
+        self.ids = [str(p.proposal_id) for p in (self.user, self.member)]
+        self.sub = Submission(
+            id=uuid4(),
+            reason="Synthetic test",
+            items=[
+                Artifact(approval_json=self.user.signed_bytes().decode()),
+                Artifact(
+                    approval_json=self.member.signed_bytes().decode(),
+                    depends_on=self.ids[:1],
+                ),
+            ],
+        )
+        self.wire = self.sub.model_dump(mode="json")
+        self.state = self.submit(self.wire).json()["request"]
+        self.decision = {
+            "id": str(self.sub.id),
+            "expected_revision": 1,
+            "manifest_sha256": self.state["manifest_sha256"],
+            "decision": "approved",
+            "selected_item_ids": self.ids,
+            "idempotency_key": str(uuid4()),
+            "reason": "Reviewed",
+        }
+        self.assertNotIn("password", json.dumps(self.wire).lower())
+
+    def headers(self, role):
+        return {"Authorization": "Bearer " + self.config[role + "_token"]}
+
+    def submit(self, wire):
+        return self.http.post(
+            PREFIX + "/submissions", json=wire, headers=self.headers("producer")
+        )
+
+    def decide(self, payload=None, **overrides):
+        data = self.decision if payload is None else payload
+        raw = canonical(data)
+        claims = {
+            "sub": self.config["owner_subject"],
+            "iss": BFF,
+            "aud": "workday-approval-service",
+            "iat": int(time.time()),
+            "exp": int(time.time()) + 60,
+            "jti": str(uuid4()),
+            "method": "POST",
+            "path": DECISIONS,
+            "body_sha256": digest(raw),
+            **overrides,
+        }
+        token = jwt.encode(
+            claims,
+            self.config["bff_signing_key"],
+            algorithm="HS256",
+            headers={"typ": "workday-human-decision+jwt"},
+        )
+        return self.http.post(
+            DECISIONS,
+            content=raw,
+            headers={
+                **self.headers("bff"),
+                "Content-Type": "application/json",
+                "Idempotency-Key": data["idempotency_key"],
+                "X-Workday-Human-Attestation": token,
+            },
+        )
+
+    def claim(self):
+        return self.client.post("/claims", {})["claim"]
+
+    def run_claim(self, claim):
+        return worker.execute_claim(
+            claim, self.config, self.client, self.api, self.ledger
+        )
+
+    def detail(self):
+        return self.http.get(
+            PREFIX + "/requests/" + str(self.sub.id), headers=self.headers("bff")
+        ).json()["request"]
+
+    def test_attestation_idempotency_and_permissions(self):
+        for role in ("producer", "executor"):
+            self.assertEqual(
+                self.http.post(
+                    DECISIONS, json=self.decision, headers=self.headers(role)
+                ).status_code,
+                401,
+            )
+        for changes in [
+            {"sub": "wrong"},
+            {"aud": "wrong"},
+            {"exp": int(time.time()) + 3600},
+            {"body_sha256": "0" * 64},
+        ]:
+            self.assertEqual(self.decide(**changes).status_code, 403)
+        self.assertEqual(
+            self.decide(
+                {**self.decision, "selected_item_ids": self.ids[1:]}
+            ).status_code,
+            422,
+        )
+        self.assertEqual(
+            self.decide({**self.decision, "expected_revision": 2}).status_code, 409
+        )
+        jti = str(uuid4())
+        result = self.decide(jti=jti)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(
+            result.json()["request"]["decision"]["by"]["id"], "site-user-1"
+        )
+        self.assertEqual(self.decide(jti=jti).json(), result.json())
+        self.assertEqual(
+            self.decide({**self.decision, "reason": "different"}).status_code, 409
+        )
+        self.assertEqual(
+            self.decide(
+                {**self.decision, "idempotency_key": str(uuid4())}, jti=jti
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.submit(self.wire).json()["request"]["decision"]["status"], "approved"
+        )
+        self.assertEqual(
+            self.submit({**self.wire, "id": str(uuid4())}).status_code, 409
+        )
+        for route, role in [("/submissions/", "producer"), ("/requests/", "bff")]:
+            self.assertEqual(
+                self.http.get(
+                    PREFIX + route + str(self.sub.id), headers=self.headers(role)
+                ).status_code,
+                200,
+            )
+
+    def test_mcp_submission_and_readback(self):
+        import asyncio
+
+        from gamcp.server import build_server
+
+        config_path = self.directory / "producer.json"
+        config_path.write_text(
+            json.dumps(
+                {
+                    "origin": "https://synthetic.invalid",
+                    "producer_token": self.config["producer_token"],
+                }
+            )
+        )
+        config_path.chmod(0o600)
+
+        def local_request(_, method, path, data=None):
+            r = self.http.request(
+                method, PREFIX + path, json=data, headers=self.headers("producer")
+            )
+            r.raise_for_status()
+            return r.json()
+
+        async def call():
+            server = build_server()
+            names = {t.name for t in await server.list_tools()}
+            self.assertIn("submit_directory_approval", names)
+            self.assertIn("get_directory_approval", names)
+            self.assertNotIn("execute_directory_approval", names)
+            await server.call_tool(
+                "submit_directory_approval",
+                {
+                    "request_id": str(self.sub.id),
+                    "reason": self.sub.reason,
+                    "items": self.wire["items"],
+                },
+            )
+            result = await server.call_tool(
+                "get_directory_approval", {"request_id": str(self.sub.id)}
+            )
+            self.assertIn(self.state["manifest_sha256"], str(result))
+
+        with (
+            patch.dict(
+                os.environ, {"GAMCP_APPROVAL_PRODUCER_CONFIG": str(config_path)}
+            ),
+            patch("gamcp.hub.client.Client.request", local_request),
+        ):
+            asyncio.run(call())
+
+    def test_review_derived_and_incomplete_rejected(self):
+        self.assertEqual(
+            self.state["items"][0]["target"], self.user.change.values["primaryEmail"]
+        )
+        for key in ("items", "review", "approved_by"):
+            wire = {**self.wire, "id": str(uuid4()), key: []}
+            self.assertGreaterEqual(self.submit(wire).status_code, 400)
+        changed = copy.deepcopy(self.wire)
+        changed["id"] = str(uuid4())
+        changed["items"][1]["depends_on"] = []
+        self.assertEqual(self.submit(changed).status_code, 422)
+
+    def test_concurrent_claims_and_starts(self):
+        self.assertEqual(self.decide().status_code, 200)
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: self.claim(), range(2)))
+        self.assertEqual(sum(r is not None for r in results), 1)
+        attempt = worker.inspect_claim(next(r for r in results if r), self.config)[1]
+
+        def start(_):
+            return self.http.post(
+                PREFIX + "/attempts/" + attempt + "/start",
+                json={},
+                headers=self.headers("executor"),
+            ).status_code
+
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sorted(pool.map(start, range(2))), [200, 409])
+        with store.transaction(self.config["database"]) as db:
+            db.execute("UPDATE attempts SET until_at=?", (now().isoformat(),))
+        self.assertIsNone(self.claim())
+        self.assertEqual(self.detail()["execution_status"], "uncertain")
+
+    def test_receipt_tamper_and_expiry(self):
+        self.decide()
+        claim = self.claim()
+        changed = copy.deepcopy(claim)
+        changed["manifest"]["reason"] = "Different"
+        with self.assertRaises(ValueError):
+            self.run_claim(changed)
+        header = jwt.get_unverified_header(claim["receipt"])
+        claims = jwt.decode(claim["receipt"], options={"verify_signature": False})
+        for mods in [
+            {"tenant": "other"},
+            {"aud": "other"},
+            {"sub": "other"},
+            {"selected_item_ids": self.ids[1:]},
+            {"revision": 2},
+            {"exp": int(time.time()) - 1},
+        ]:
+            changed = dict(
+                claim,
+                receipt=jwt.encode(
+                    {**claims, **mods},
+                    self.config["receipt_private_key"],
+                    algorithm="EdDSA",
+                    headers=header,
+                ),
+            )
+            with self.assertRaises((ValueError, jwt.PyJWTError)):
+                self.run_claim(changed)
+        self.assertFalse(self.api.calls)
+        with patch("gamcp.hub.store.now", return_value=now() + timedelta(hours=1)):
+            state = self.detail()
+        self.assertEqual(state["decision"]["status"], "approved")
+        self.assertEqual(state["execution_status"], "skipped")
+
+    def test_partial_success_lost_ack_and_password(self):
+        self.decide()
+        self.client.lose_result = True
+        with self.assertRaises(ConnectionError):
+            self.run_claim(self.claim())
+        worker.flush(self.ledger, self.client)
+        self.assertEqual(len(self.api.calls), 1)
+        password = self.api.calls[0][2]["password"]
+        self.assertGreaterEqual(len(password), 24)
+        self.assertNotIn(password, json.dumps(self.detail()))
+        self.assertNotIn(password.encode(), self.ledger.read_bytes())
+        from io import StringIO
+
+        display = StringIO()
+        from contextlib import nullcontext
+
+        with (
+            patch("sys.stdin.isatty", return_value=True),
+            patch("sys.stdout.isatty", return_value=True),
+            patch("builtins.open", return_value=nullcontext(display)),
+        ):
+            worker.pickup(self.ledger, self.ids[0], self.config)
+            self.assertEqual(display.getvalue().strip(), password)
+            with self.assertRaises(ValueError):
+                worker.pickup(self.ledger, self.ids[0], self.config)
+        worker.confirm_handoff(self.ledger, self.ids[0])
+        worker.confirm_handoff(self.ledger, self.ids[0])
+        worker.flush(self.ledger, self.client)
+        events = [e["label"] for e in self.detail()["events"]]
+        self.assertEqual(sum("confirmed handoff" in e for e in events), 1)
+        self.assertTrue(any("handoff pending" in e for e in events))
+        self.assertNotIn(password, json.dumps(events))
+        self.api.failure = GoogleRejected("synthetic rejection")
+        self.assertEqual(self.run_claim(self.claim())["status"], "failed")
+        self.assertEqual(self.detail()["execution_status"], "partially_succeeded")
+        self.assertIsNone(self.claim())
+
+    def test_uncertain_and_shared_sshsig_journal(self):
+        self.decide()
+        self.api.failure = ToolError("mock timeout")
+        self.assertEqual(self.run_claim(self.claim())["status"], "uncertain")
+        self.assertIsNone(self.claim())
+        with (
+            patch.object(approval, "verify_signature"),
+            self.assertRaisesRegex(ToolError, "consumed"),
+        ):
+            approval.execute(self.user, Path("synthetic"), self.api, self.ledger)
+        self.assertEqual(len(self.api.calls), 1)
+
+    def test_manual_reconciliation_and_one_time_release(self):
+        self.decide()
+        self.api.failure = ToolError("lost provider response")
+        attempt = self.run_claim(self.claim())["attempt_id"]
+        for _ in range(2):
+            outcome = worker.reconcile(
+                self.ledger, self.client, attempt, "succeeded", "test-audit-id"
+            )
+            self.assertEqual(outcome["status"], "succeeded")
+        with store.transaction(self.ledger) as db:
+            self.assertEqual(
+                db.execute("SELECT status FROM password_pickup").fetchone()[0], "ready"
+            )
+        self.assertEqual(len(self.api.calls), 1)
+        self.assertEqual(self.detail()["items"][0]["execution"]["status"], "succeeded")
+        with self.assertRaises(ValueError):
+            worker.reconcile(
+                self.ledger, self.client, attempt, "failed", "test-audit-id"
+            )
+
+    def test_lease_expiry_and_partial_selection(self):
+        selected = {**self.decision, "selected_item_ids": self.ids[:1]}
+        self.assertEqual(self.decide(selected).status_code, 200)
+        old = self.claim()
+        old_id = worker.inspect_claim(old, self.config)[1]
+        with store.transaction(self.config["database"]) as db:
+            db.execute("UPDATE attempts SET until_at=?", (now().isoformat(),))
+        new = self.claim()
+        self.assertNotEqual(worker.inspect_claim(new, self.config)[1], old_id)
+        self.assertEqual(
+            self.http.post(
+                PREFIX + "/attempts/" + old_id + "/start",
+                json={},
+                headers=self.headers("executor"),
+            ).status_code,
+            409,
+        )
+        self.assertEqual(self.run_claim(new)["status"], "succeeded")
+        self.assertIsNone(self.claim())
+        self.assertEqual(self.detail()["execution_status"], "succeeded")
+
+    def test_preexisting_sshsig_consumption(self):
+        self.decide()
+        with store.transaction(self.ledger) as db:
+            db.execute(
+                "INSERT INTO approvals VALUES(?,?,?,?,?,?)",
+                (self.ids[0], "test", "test", "{}", now().isoformat(), "succeeded"),
+            )
+        self.assertEqual(self.run_claim(self.claim())["status"], "failed")
+        self.assertEqual(self.detail()["items"][1]["execution"]["status"], "skipped")
+        self.assertFalse(self.api.calls)
+
+    def test_isolated_routes_and_enrollment(self):
+        cfg = {k: self.config[k] for k in ("database", "bff_token", "bff_signing_key")}
+        with TestClient(
+            broker.application({**cfg, "owner_subject": None}, isolated=True)
+        ) as test:
+            self.assertEqual(
+                test.get(PREFIX + "/requests", headers=self.headers("bff")).status_code,
+                200,
+            )
+            self.assertEqual(
+                test.post(DECISIONS, json={}, headers=self.headers("bff")).status_code,
+                403,
+            )
+            for route in (
+                "/claims",
+                "/submissions",
+                "/attempts/any/start",
+                "/attempts/any/result",
+            ):
+                self.assertEqual(
+                    test.post(
+                        PREFIX + route, json={}, headers=self.headers("executor")
+                    ).status_code,
+                    404,
+                )
+        with (
+            TestClient(
+                broker.application(
+                    {**cfg, "owner_subject": "site-user-1"}, isolated=True
+                )
+            ) as test,
+            patch.object(self, "http", test),
+        ):
+            self.assertEqual(self.decide().status_code, 200)
+            self.assertEqual(self.detail()["execution_status"], "waiting")
+            self.assertEqual(
+                test.post(
+                    PREFIX + "/claims", json={}, headers=self.headers("executor")
+                ).status_code,
+                404,
+            )
+
+    @unittest.skipUnless(
+        shutil.which("node"), "requires Node for independent crypto interoperability"
+    )
+    def test_node_jws_interoperability(self):
+        raw = canonical(self.decision)
+        params = {
+            "key": self.config["bff_signing_key"],
+            "claims": {
+                "iss": BFF,
+                "aud": "workday-approval-service",
+                "sub": "site-user-1",
+                "iat": int(time.time()),
+                "exp": int(time.time()) + 60,
+                "jti": str(uuid4()),
+                "method": "POST",
+                "path": DECISIONS,
+                "body_sha256": digest(raw),
+            },
+        }
+        node = """const crypto=require('node:crypto'),p=JSON.parse(require('fs').readFileSync(0));
+const encode=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
+const input=encode({alg:'HS256',typ:'workday-human-decision+jwt'})+'.'+encode(p.claims);
+process.stdout.write(input+'.'+crypto.createHmac('sha256',p.key).update(input).digest('base64url'));"""
+        token = subprocess.check_output(
+            ["node", "-e", node], input=canonical(params)
+        ).decode()
+        result = self.http.post(
+            DECISIONS,
+            content=raw,
+            headers={
+                **self.headers("bff"),
+                "content-type": "application/json",
+                "Idempotency-Key": self.decision["idempotency_key"],
+                "X-Workday-Human-Attestation": token,
+            },
+        )
+        self.assertEqual(result.status_code, 200)
+        verify = """const crypto=require('node:crypto'),p=JSON.parse(require('fs').readFileSync(0));
+const [a,b,s]=p.receipt.split('.');
+process.exit(crypto.verify(null,Buffer.from(a+'.'+b),p.key,Buffer.from(s,'base64url')) ? 0 : 1);"""
+        subprocess.run(
+            ["node", "-e", verify],
+            input=canonical(
+                {
+                    "receipt": self.claim()["receipt"],
+                    "key": self.config["trusted_keys"]["test"],
+                }
+            ),
+            check=True,
+        )
+
+    def test_registered_unrelated_workflow(self):
+        from typing import Literal
+        from uuid import UUID
+
+        from pydantic import Field
+
+        from gamcp.hub.protocol import Model
+
+        class Document(Model):
+            id: UUID
+            workflow: Literal["test.document"]
+            reason: str
+            heading: str = Field(min_length=1, max_length=100)
+
+        def inspect(doc):
+            item = {
+                "id": str(doc.id),
+                "action": "document.update",
+                "title": "Update heading",
+                "target": "Synthetic document",
+                "depends_on": [],
+                "warnings": [],
+                "execution": {"status": "not_started"},
+                "fields": [
+                    {
+                        "id": "heading",
+                        "label": "Heading",
+                        "kind": "text",
+                        "value": doc.heading,
+                    }
+                ],
+            }
+            return [item], now() + timedelta(minutes=5)
+
+        definition = {
+            "id": "test.document",
+            "version": "1",
+            "label": "Document",
+            "description": "Test registration",
+            "icon": "document",
+        }
+        reg = Workflow(
+            definition, "producer", "other-executor", Document.model_validate, inspect
+        )
+        with TestClient(
+            broker.application(self.config, Registry((DIRECTORY, reg)))
+        ) as api:
+            resp = api.post(
+                PREFIX + "/submissions",
+                json={
+                    "id": str(uuid4()),
+                    "workflow": "test.document",
+                    "reason": "test",
+                    "heading": "Changed heading",
+                },
+                headers=self.headers("producer"),
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertEqual(
+                resp.json()["request"]["items"][0]["fields"][0]["value"],
+                "Changed heading",
+            )
+            listing = api.get(
+                PREFIX + "/requests?workflow=test.document", headers=self.headers("bff")
+            ).json()
+            self.assertEqual(len(listing["requests"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

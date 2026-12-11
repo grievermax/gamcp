@@ -1,0 +1,41 @@
+# GAMCP architecture
+
+The public MCP server authenticates a remote request through Cloudflare Access or accepts a local stdio session. It exposes inventory, reports, native proposal preparation and, when the private producer configuration is present, submission and status tools. Its Google profiles grant read access. The broker and privileged executor run as separate OS identities with separate configuration files.
+
+```mermaid
+flowchart LR
+    MCP["GAMCP MCP producer"] -->|Canonical proposals| Broker["Approval broker"]
+    Owner["Workday owner"] --> BFF["Workday BFF"]
+    BFF -->|Bearer + signed decision| Broker
+    Broker --- Store[("Authoritative SQLite database")]
+    Worker["Privileged polling executor"] -->|Claim, start, result| Broker
+    Broker -->|Manifest and Ed25519 receipt| Worker
+    Worker --- Journal[("Local attempt and password journal")]
+    Worker -->|Directory API| Google["Google Workspace"]
+    Custodian["Authorized credential custodian"] -->|One-time local pickup| Worker
+```
+
+## Components
+
+| Component | Responsibility |
+|---|---|
+| `gamcp.changes` and `gamcp.approval` | Construct and validate native canonical JSON, enforce directory field and Google tenant policy, implement the existing interactive SSHSIG path. |
+| `gamcp.hub.protocol` and `registry` | Register versioned schemas in trusted code. Recompute review fields, targets, item dependencies, native expiry and the manifest hash. The first production registration is `google-workspace.directory@1`. |
+| `gamcp.hub.broker` and `store` | Authenticate each HTTP role and commit manifest, JWS replay, decision idempotency, state transitions and audit events to one store. Bind the response to the BFF's immutable content revision. |
+| `gamcp.hub.security` | Check the Workday owner attestation against a pinned Sites subject and issuer. Sign a separate Ed25519 execution receipt and verify independently pinned issuer, key ID, audience, tenant, policy, subject, selected IDs, item, request, attempt and expiry. |
+| `gamcp.hub.client` | Connect only to the configured HTTPS origin. MCP submits up to 30 native artifacts with explicit dependencies and retrieves the original submission by UUID. |
+| `gamcp.hub.worker` | Poll one approved item, verify the native bytes and grant, obtain one successful start, persist the unique native UUID, reserve encrypted password pickup, call Google once, and report the outcome. |
+
+## Storage and lifecycle
+
+Run one broker on local persistent disk on Marcomm Station behind a dedicated HTTPS reverse proxy or Cloudflare Tunnel. The service binds loopback. SQLite `BEGIN IMMEDIATE` serializes competing state changes. All broker instances serving a queue would have to use the same transactional primary. This implementation targets one host, without independent databases at the edge. An ASGI process with multiple requests uses the same database. Queue filters/counts currently scan requests and the request view includes up to 250 recent audit events. Evaluate capacity on realistic history before broad rollout.
+
+A submission stores exact native strings in a deterministic UTF-8 manifest, a unique request UUID and a unique index of native UUIDs. The hash covers the entire manifest, including dependencies and reason. Revision 1 is immutable. Changed intent uses fresh proposals and a fresh human review. The approval window ends at the earliest native expiry. The BFF receives a bounded projection. In a batch, select each new user with its dependent memberships. All selected prerequisites must succeed before a dependent can start.
+
+The owner decision, its idempotency record, the JWS replay ID and its audit event share a transaction. A repeated identical decision can return advanced execution state. Different input with the same key conflicts. An execution receipt signs the SHA-256 of the canonical manifest using Ed25519. Both issuer and worker check role/tenant enrollment. The Sites subject is a stable account identifier enrolled by the administrator. The corporate SSH identity remains specific to the SSHSIG path.
+
+A claim reserves an eligible item for 90 seconds. A start consumes that attempt atomically. After two minutes without a result, a started attempt becomes uncertain when next observed. Unstarted expired claims can be reassigned while the proposal is valid. State is refreshed on reads and claims. An approved request that outlives its execution window retains the human decision and skips unused items. Failure skips dependents, and an uncertain dependency blocks them pending reconciliation. Other selected independent items may proceed.
+
+The executor uses the same `approvals.sqlite3` and primary key as the SSHSIG CLI. Its auxiliary tables track result acknowledgments and password custody. A crash between the broker start and local reservation can leave an uncertain attempt with no local entry. Once reserved locally, an ambiguous provider result still consumes the native UUID. On restart the poller resends locally known result receipts only. Operators verify an uncertain effect and reconcile the original attempt. A successful item in a partial batch remains consumed.
+
+The broker application appends audit events for submissions, decisions, execution transitions and operator reconciliation. Local filesystem permissions protect the store. Database administrators and restored backups are part of the trust boundary. Back up both stores consistently, use a single live copy of each, and reconcile with Google before resuming a restored executor.

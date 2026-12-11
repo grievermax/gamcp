@@ -32,6 +32,10 @@ def segment(value: str) -> str:
     return quote(value, safe="")
 
 
+class GoogleRejected(ToolError):
+    """An explicit provider response rejected the operation before it was applied."""
+
+
 class AdminAPI:
     """Use a single GAM OAuth profile for requests to Google's fixed Admin SDK origin."""
 
@@ -84,6 +88,8 @@ class AdminAPI:
                 headers={"Authorization": f"Bearer {self._token()}"},
                 timeout=25,
             ) as response:
+                if response.status_code in {400, 401, 403, 404, 405, 409, 412, 422}:
+                    raise GoogleRejected(f"Google Admin SDK rejected the request with HTTP {response.status_code}")
                 if not response.is_success:
                     raise ToolError(f"Google Admin SDK returned HTTP {response.status_code}")
                 data = bytearray()

@@ -1,0 +1,12 @@
+# Opt in alongside compose.yaml after provisioning the broker and a producer credential.
+services:
+  gamcp:
+    environment:
+      GAMCP_APPROVAL_PRODUCER_CONFIG: /run/gamcp-producer/config.json
+    volumes:
+      - type: bind
+        source: ${GAMCP_APPROVAL_PRODUCER_FILE:?Set the absolute producer config path}
+        target: /run/gamcp-producer/config.json
+        read_only: true
+        bind:
+          create_host_path: false

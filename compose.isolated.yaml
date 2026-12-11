@@ -1,0 +1,31 @@
+name: gamcp-isolated
+services:
+  broker:
+    build: .
+    entrypoint: [/app/.venv/bin/python, -m, gamcp.hub.isolated]
+    command: []
+    user: "1000:1000"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /state:size=32m,mode=0700,uid=1000,gid=1000
+    volumes:
+      - ${GAMCP_ISOLATED_DIR:?}/broker:/run/approval-config:ro
+    networks: [review]
+  tunnel:
+    image: cloudflare/cloudflared:2026.10.4
+    user: "1000:1000"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: [tunnel, --no-autoupdate, run, --token-file, /run/isolated/token]
+    volumes:
+      - ${GAMCP_ISOLATED_DIR:?}/tunnel:/run/isolated:ro
+    networks: [review, edge]
+networks:
+  review:
+    internal: true
+  edge: {}
