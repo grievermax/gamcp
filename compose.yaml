@@ -1,0 +1,72 @@
+name: ghufran-gamcp
+
+services:
+  gamcp:
+    build: .
+    user: "${GAMCP_UID:-1000}:${GAMCP_GID:-1000}"
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    environment:
+      HOME: /tmp
+      GAM_EXECUTABLE_PATH: /opt/gam7/gam
+      GAM_CFG_DIR: "${GAMCP_CONFIG_DIR}"
+      GAMCP_REPORTS_CONFIG_DIR: "${GAMCP_REPORTS_CONFIG_DIR}"
+      GAMCP_BIND_HOST: 0.0.0.0
+      GAMCP_PORT: "8765"
+      GAMCP_PUBLIC_HOST: "${GAMCP_PUBLIC_HOST}"
+      GAMCP_ACCESS_ISSUER: "${GAMCP_ACCESS_ISSUER}"
+      GAMCP_ACCESS_AUDIENCE: "${GAMCP_ACCESS_AUDIENCE}"
+      GAMCP_ACCESS_EMAIL: "${GAMCP_ACCESS_EMAIL}"
+    volumes:
+      - type: bind
+        source: "${GAMCP_GAM_DIR}"
+        target: /opt/gam7
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${GAMCP_CONFIG_DIR}"
+        target: "${GAMCP_CONFIG_DIR}"
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${GAMCP_REPORTS_CONFIG_DIR}"
+        target: "${GAMCP_REPORTS_CONFIG_DIR}"
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.10.4
+    user: "${GAMCP_UID:-1000}:${GAMCP_GID:-1000}"
+    command: ["tunnel", "run", "--token-file", "/run/secrets/tunnel-token"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - type: bind
+        source: "${GAMCP_TUNNEL_TOKEN_FILE}"
+        target: /run/secrets/tunnel-token
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      - gamcp
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"

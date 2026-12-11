@@ -1,116 +1,42 @@
-# GAM MCP Server
-![Python 3.10](https://img.shields.io/badge/Python-3.10-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54&style=plastic)
-[![License](https://img.shields.io/badge/license-MIT-red?style=for-the-badge&logo=github&logoColor=white&style=plastic)](https://github.com/ktibbs9417/gamcp/blob/main/LICENSE)
-[![PyPI version](https://img.shields.io/pypi/v/gamcp.svg?style=for-the-badge&logo=pypi&style=plastic)](https://pypi.org/project/gamcp/)
+# Ghufran GAMCP
 
+GAMCP runs on Marcomm Station. It provides Google Workspace inventory, directory detail and relationship lookups, troubleshooting reports, and single-change directory proposals. The original GAM inventory tools return up to 100 rows with a `truncated` flag.
 
+## Connect
 
+- **Codex on Marcomm Station** uses the `ghufran-gamcp` stdio registration under `mdgadmin`.
+- **ChatGPT web** requires a custom MCP server connection. In ChatGPT Plugins, select **Add custom MCP server**, enter the HTTPS MCP URL below, and choose **OAuth** with **Dynamic Client Registration (DCR)**. Connect with the account allowed by Cloudflare Access, then select the connected plugin in a new chat. [ChatGPT connection guide](https://developers.openai.com/api/docs/guides/custom-mcp-server)
+- **Remote MCP clients** use Streamable HTTP at `https://gamcp.darulghufran.org/mcp` and sign in through Cloudflare Managed OAuth.
 
-This is a Model Context Protocol (MCP) server that empowers an AI IDE, terminal, or agent to perform administrative actions on Google Workspace using an existing local installation of [GAM7](https://github.com/GAM-team/GAM).
+## Operate on Marcomm Station
 
-## Prerequisites
-- **Python 3.10+** (managed via `uv` or installed globally)
-- [**GAM7**](https://github.com/GAM-team/GAM): Installed and fully authenticated with a `client_secrets.json` and `oauth2.txt`/`oauth2service.json`.
-- **uv**: The ultra-fast Python package installer and resolver.
+GAM7 is installed under `/home/mdgadmin/.local/opt/gam7`. Directory read credentials are stored under `/home/mdgadmin/.config/gam7-ghufran`. The separate report profile uses `/home/mdgadmin/.config/gam7-ghufran-reports`. The deployment environment and Cloudflare Tunnel credentials are stored under `/home/mdgadmin/.config/gamcp`.
 
-## Environment Variables
+From this checkout, use these commands to check the containers and the audit log.
 
-The server relies on the following environment variables to locate and run your local GAM installation:
-
-- `GAM_EXECUTABLE_PATH` (optional): The absolute path to your local `gam` executable. If `gam` is already in your `PATH`, you can leave this unset, and the server will execute `gam` directly.
-- `GAM_CFG_DIR` (optional): The absolute path to the directory containing your GAM configuration and authentication files (e.g. `oauth2.txt`, `client_secrets.json`). If left unset, GAM will use its default configuration paths.
-
-## Installation and Usage
-
-To run the server with `uv`:
-
-```bash
-uv run src/gamcp/server.py
+```sh
+docker compose --env-file /home/mdgadmin/.config/gamcp/deployment.env ps
+docker compose --env-file /home/mdgadmin/.config/gamcp/deployment.env logs gamcp
 ```
 
-### Usage with Claude Desktop, Gemini Enterprise, or other MCP clients
+The connector uses an outbound Cloudflare Tunnel. Both `cloudflared` and the MCP application validate the Access assertion. The application checks the audience, issuer, token expiry, signature, and allowed email before routing the request to MCP.
 
-Add the following to your `claude_desktop_config.json`:
+## Reports and approval
 
-> **Important:** Claude Desktop often does not inherit your full system path. If you used the standalone installer for `uv` (which places it in `~/.local/bin` or `~/.cargo/bin`), you will likely receive a *"Failed to spawn process"* error. To fix this, replace `"uv"` or `"uvx"` in the `command` field with the **absolute path** to the executable (e.g., `"/Users/YOUR_USER/.local/bin/uvx"` or `"/opt/homebrew/bin/uvx"`).
+Authorize the report profile with the Google Reports API audit and usage read-only scopes. Restart GAMCP and refresh tools in ChatGPT after consent. Audit and usage tools use Google's page tokens and preserve delayed-data warnings. [Workspace Reports API scopes](https://developers.google.com/workspace/admin/reports/auth)
 
-#### Running locally (Development & Cloning)
-If you've cloned this repository locally, you can use `uv run`:
+The MCP server can prepare one expiring proposal for a user, group, membership, email alias, organizational unit, domain, or domain alias. The proposal contains the target, operation, and exact requested fields. Review the `approval_json` returned by the tool with `gamcp-admin proposal.json`. Save the JSON exactly as returned, including the final newline.
 
-```json
-{
-  "mcpServers": {
-    "gamcp": {
-      "command": "/absolute/path/to/uv",
-      "args": [
-        "--directory",
-        "/absolute/path/to/gamcp",
-        "run",
-        "src/gamcp/server.py"
-      ]
-    }
-  }
-}
+The approver signs the reviewed proposal on their own machine using an SSH signing key. The private key stays with the approver.
 
+```sh
+ssh-keygen -Y sign -f /path/to/approval-key -n ghufran-gamcp-directory proposal.json
 ```
 
-#### Easy installation (Global standard)
-If you have published this package to PyPI or installed it globally via `uv tool install`, you can use `uvx` directly, which runs isolated tools reliably.
+The separate administrator executor uses credentials and an audit database under `/var/lib/gamcp-admin`. Deploy it under a dedicated Linux account, with a root-owned `/etc/gamcp-admin/allowed_signers` containing the approver's public key. The write OAuth profile at `/var/lib/gamcp-admin/gam` needs Directory user, group, organizational-unit, and domain scopes, plus customer read-only for tenant verification. Run `gamcp-admin proposal.json --signature proposal.json.sig` as the executor account. It verifies the signature and tenant and consumes each proposal once. A result requiring verification is recorded as `check_google` in the audit database. New user passwords are entered in the executor terminal.
 
-```json
-{
-  "mcpServers": {
-    "gamcp": {
-      "command": "/absolute/path_to/.local/bin/uvx",
-      "args": [
-        "gamcp"
-      ]
-    }
-  }
-}
-```
+## Local development
 
-*Note: In most cases, the MCP server will automatically detect the standard location `GAM` or `GAMADV-XTD3` installers place their configuration and executable files into. If you installed `GAM` in a non-standard location, you can additionally supply the `GAM_EXECUTABLE_PATH` or `GAM_CFG_DIR` variables in the `env` dictionary block.*
+Use `uv sync --locked` to install the dependencies. Set `GAM_EXECUTABLE_PATH` and `GAM_CFG_DIR` to the local GAM executable and its read-only OAuth profile, then run `uv run gamcp` for stdio.
 
-## Tools
-
-The server exposes a comprehensive suite of tools organized by functional area:
-
-### Core Operations
-- `run_gam_command(args: list[str])`: Executes raw GAM commands. Provide arguments as a list of strings (e.g., `["info", "domain"]`). Returns standard output and standard error.
-- `validate_gam_command(args: list[str])`: Validates the structure of a proposed GAM command without executing it.
-
-### Bulk Processing
-- `build_bulk_gam_command(...)`: Constructs a GAM bulk processing command from structured inputs without executing it.
-- `bulk_process_from_sheet(...)`: Executes a GAM bulk command using a Google Sheet as the data source.
-
-### Google Drive
-- `migrate_folder_to_shared_drive(...)`: Migrates a Google Drive folder to a Shared Drive.
-- `get_permissions_to_sheet(...)`: Retrieves file/folder/shared drive permissions and writes them to a Google Sheet.
-
-### Calendar
-- `transfer_calendar_event(...)`: Transfers a calendar event from one user to another.
-
-### Groups
-- `create_collaborative_inbox_group(...)`: Creates a new Google Group configured as a Collaborative Inbox.
-- `get_group_permissions_to_sheet(...)`: Retrieves group members and their roles, outputting to a Google Sheet.
-
-### Users
-- `create_gws_user(...)`: Creates a new Google Workspace user.
-- `identify_workspace_entity(identifier: str)`: Identifies a Workspace entity (user, group, alias, etc.) by its email or ID.
-
-### Reports
-- `get_gmail_log_events(...)`: Retrieves Gmail log events and optionally writes them to a Google Sheet.
-- `get_user_email_count_to_sheet(...)`: Retrieves email counts for specific labels across multiple users.
-
-## Resources
-
-The server provides the following resources:
-
-- `gam://bulk-processing-guide`: A reference guide for constructing GAM bulk processing commands. Includes details on source types, processing modes, column substitution syntax, and batch file directives.
-## Acknowledgements
-
-This project uses documentation derived from the
-[GAM7 project](https://github.com/GAM-team/GAM),
-which is licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
-GAM MCP Server is not affiliated with or endorsed by the GAM-team.
+Based on [GAMCP](https://github.com/ktibbs9417/gamcp), which uses [GAM7](https://github.com/GAM-team/GAM). See the [MIT license](./LICENSE).

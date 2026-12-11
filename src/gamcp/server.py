@@ -1,43 +1,78 @@
-import sys
+import argparse
 import logging
 import os
+import sys
 from pathlib import Path
 
-# Add the 'src' directory to sys.path so 'gamcp' can be imported when running as a script
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import uvicorn
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 
-from gamcp.tools.core import register as register_core_tools
-from gamcp.tools.drive_migration import register as register_drive_tools
-from gamcp.tools.calendar import register as register_calendar_tools
-from gamcp.tools.groups import register as register_group_tools
-from gamcp.tools.users import register as register_user_tools
-from gamcp.tools.reports import register as register_report_tools
-from gamcp.tools.bulk import register as register_bulk_tools
-from gamcp.resources.bulk_processing import register as register_bulk_resources
-from gamcp.prompts.drive_migration import register as register_drive_migration_prompt
+from gamcp.access import CloudflareAccess
+from gamcp.changes import register as register_changes
+from gamcp.gam_runner import GAM_CFG_DIR
+from gamcp.google_api import DIRECTORY_SCOPES, REPORT_SCOPES, AdminAPI
+from gamcp.tools.directory import register
+from gamcp.tools.troubleshooting import register_directory, register_reports
 
-logging.basicConfig(
-    level=logging.DEBUG,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    stream=sys.stderr
-)
-logger = logging.getLogger("gamcp")
 
-mcp = FastMCP("gam")
+def build_server(public_host: str | None = None) -> FastMCP:
+    transport_security = None
+    if public_host:
+        transport_security = TransportSecuritySettings(
+            allowed_hosts=[public_host],
+            allowed_origins=[f"https://{public_host}", "https://chatgpt.com"],
+        )
+    server = FastMCP(
+        "Ghufran Workspace",
+        instructions="Google Workspace directory and troubleshooting tools for Masjid Darul Ghufran. Directory change proposals require a separate signed administrator approval before execution.",
+        stateless_http=True,
+        json_response=True,
+        transport_security=transport_security,
+    )
+    register(server)
+    if GAM_CFG_DIR:
+        register_directory(server, AdminAPI(GAM_CFG_DIR, DIRECTORY_SCOPES))
+    report_profile = os.environ.get("GAMCP_REPORTS_CONFIG_DIR")
+    if report_profile and (Path(report_profile) / "oauth2.txt").is_file():
+        register_reports(server, AdminAPI(report_profile, REPORT_SCOPES))
+    register_changes(server)
+    return server
 
-register_core_tools(mcp)
-register_drive_tools(mcp)
-register_calendar_tools(mcp)
-register_group_tools(mcp)
-register_user_tools(mcp)
-register_report_tools(mcp)
-register_bulk_tools(mcp)
-register_bulk_resources(mcp)
-register_drive_migration_prompt(mcp)
 
-def main():
-    mcp.run(transport='stdio')
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Ghufran’s Workspace GAMCP server")
+    parser.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio")
+    args = parser.parse_args()
+    logging.basicConfig(
+        level=logging.WARNING,
+        format="%(asctime)s %(name)s %(levelname)s %(message)s",
+        stream=sys.stderr,
+    )
+    logging.getLogger("gamcp.audit").setLevel(logging.INFO)
+    os.umask(0o077)
+
+    if args.transport == "stdio":
+        build_server().run(transport="stdio")
+        return
+
+    server = build_server(os.environ["GAMCP_PUBLIC_HOST"])
+    app = CloudflareAccess(
+        server.streamable_http_app(),
+        issuer=os.environ["GAMCP_ACCESS_ISSUER"],
+        audience=os.environ["GAMCP_ACCESS_AUDIENCE"],
+        email=os.environ["GAMCP_ACCESS_EMAIL"],
+    )
+    uvicorn.run(
+        app,
+        host=os.environ.get("GAMCP_BIND_HOST", "127.0.0.1"),
+        port=int(os.environ.get("GAMCP_PORT", "8765")),
+        access_log=False,
+        proxy_headers=False,
+        lifespan="on",
+        limit_concurrency=32,
+    )
+
 
 if __name__ == "__main__":
     main()
