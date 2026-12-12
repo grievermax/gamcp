@@ -19,30 +19,48 @@ The staged pilot image is `gamcp-membership-pilot:local` with ID `sha256:8adfd37
 
 The offline setup copied only executor credentials, the enrolled subject and the derived public receipt key into root-owned executor configuration. It pinned the SHA-256 fingerprint of the public key against the operator handoff. Configuration is mode 0440. The attempted-write journal is on its own persistent volume. The pilot has no password custody key. The four external Docker volumes are `gamcp-executor-trust`, `gamcp-executor-state`, `gamcp-executor-oauth` and `gamcp-executor-backup`. The [initializer](../deploy/pilot/prepare.py) is for empty volumes only. It requires the trusted broker configuration mounted read-only at `/broker`, the four fresh volumes at `/trust`, `/state`, `/oauth` and `/backup`, and the independently verified DER SubjectPublicKeyInfo digest in `EXPECTED_SPKI_SHA256`. Never reinitialize a live ledger.
 
-The network-disabled inspection verified account identity, trust and the journal schema. The executor token and enrolled subject matched the broker. A temporary restore of the initial backup matched the empty ledger and passed SQLite integrity checks. The OAuth volume is empty. All 18 isolated tests passed, including an idempotent signed rejection with one audit event, no claim and no subsequent approval. They included receipt verification, rejection of mismatched pilot inputs, simulated membership creation, replay, recovery and Node signature interoperability. Tests covered a reused client, a changed client, missing or excess scopes, an incorrect account, and existing or ambiguous membership. A network-disabled import into temporary filesystems installed a synthetic profile at 0440 as root with group 48063 and refused replacement. No production credentials were installed in the OAuth volume.
+The network-disabled inspection verified account identity, trust and the journal schema. The executor token and enrolled subject matched the broker. A temporary restore of the initial backup matched the empty ledger and passed SQLite integrity checks. The OAuth volume is empty. All 22 isolated tests passed, including an idempotent signed rejection with one audit event, no claim and no subsequent approval. They included receipt verification, rejection of mismatched pilot inputs, simulated membership creation, replay, recovery and Node signature interoperability. Tests covered a reused client, a changed client, missing or excess scopes, an incorrect account, and existing or ambiguous membership. A network-disabled import into temporary filesystems installed a synthetic profile at 0440 as root with group 48063 and refused replacement. No production credentials were installed in the OAuth volume.
 
 ## Decisions and next steps
 
 1. The personal rejection and audit check are complete. Do not resubmit that test. Keep the executor and all scheduling off.
 2. Review the exact draft on the host in `~/.config/gamcp-production/membership-review.json` (0600). It contains the stable user ID, group email, native change fields and locally derived HTTP request. There is no timed proposal or live request for this pair. The change is one `member.create` with the group ID as parent, the user's primary email, role `MEMBER` and default delivery. San reviewed the potential for group mail and resource access and confirmed this exact scope for later Workday approval. The private draft and derived request matched that choice on recheck. Hold for fresh review if the target, role or delivery changes. User creation and password custody are outside this test.
-3. San selected the existing active Workspace super administrator. No additional administrator role is indicated. The administrator's existing read tokens cannot authorize an insert. The dedicated client still needs to be provisioned. The administrator's [membership scope](https://developers.google.com/workspace/admin/directory/reference/rest/v1/members/insert) permits membership management across groups allowed to that identity. The pilot limits the actual operation to a single reviewed addition. The [customer read scope](https://developers.google.com/workspace/admin/directory/reference/rest/v1/customers/get) supports the tenant check. The general executor's broader scope policy is unchanged.
-4. In the existing Admin SDK project use Google Auth Platform → Clients → Create Client → [Desktop app](https://developers.google.com/workspace/guides/create-credentials) and name it `GAMCP membership pilot`. In a private session on Marcomm Station save the downloaded JSON at `~/.config/gamcp-production/membership-consent/client_secrets.json` with mode 0600. Keep the two existing read profiles unchanged. GAM 7.56.00 selected the prepared directory successfully. From the repository root, run this offline check and stop on any failure.
+3. San selected the existing active Workspace super administrator. No additional administrator role is indicated. The administrator's existing read tokens cannot authorize an insert. On Marcomm Station, the installed desktop client JSON passed the offline checks for private permissions and a distinct client ID. The existing read profile matched the chosen administrator. No consent was run by the helper. The administrator's [membership scope](https://developers.google.com/workspace/admin/directory/reference/rest/v1/members/insert) permits membership management across groups allowed to that identity. The pilot limits the actual operation to a single reviewed addition. The [customer read scope](https://developers.google.com/workspace/admin/directory/reference/rest/v1/customers/get) supports the tenant check. The general executor's broader scope policy is unchanged.
+4. San reported that GAM 7.56.00 rejects the membership scope during OAuth creation. Use the [dedicated consent helper](../deploy/pilot/consent.py) with Google's [InstalledAppFlow](https://google-auth-oauthlib.readthedocs.io/en/latest/reference/google_auth_oauthlib.flow.html) instead. Its dependency is locked in the host development group and excluded from production images. The helper requests exactly these scopes, disables incremental authorization and uses PKCE.
+
+   - `https://www.googleapis.com/auth/admin.directory.group.member`
+   - `https://www.googleapis.com/auth/admin.directory.customer.readonly`
+
+The simulation exercised the OAuth library's URL generation, callback and token exchange with synthetic responses. Tests covered scope and identity mismatches, refresh, file protection and overwrite refusal. The resulting synthetic GAM profile passed the existing staged importer on temporary filesystems with networking disabled. Live consent and actual grant validation remain outstanding.
+
+For a browser on a different machine, open a private terminal on the browser machine and use a loopback-only SSH forward. Skip this command when using a browser on Marcomm Station itself.
 
 ```sh
+ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:8769:127.0.0.1:8769 mdgadmin@mdg-marcomm
+```
+
+In that private shell on Marcomm Station, run the offline check first. The dedicated desktop JSON must be at `$GAMCFGDIR/client_secrets.json` (0600) in a private directory (0700). The default command makes no Google request.
+
+```sh
+cd "$HOME/projects/gam-mcp"
 umask 077
 export GAMCFGDIR="$HOME/.config/gamcp-production/membership-consent"
-uv run --locked python deploy/pilot/import_profile.py check-client
-```
-
-**Only after explicit authorization for the Google grant**, continue in that private terminal. Use San's selected administrator. Review the exact consent screen before accepting. Keep codes and tokens out of chat, recordings and Git.
-
-```sh
 read -r -p 'Approved Google administrator email: ' PILOT_ACCOUNT
 export PILOT_ACCOUNT
-"$HOME/.local/opt/gam7/gam" oauth create admin "$PILOT_ACCOUNT" scopes "https://www.googleapis.com/auth/admin.directory.group.member,https://www.googleapis.com/auth/admin.directory.customer.readonly"
+uv run --locked python -m deploy.pilot.consent
 ```
 
-5. After consent, import the profile once. Obtain separate permission before running any executor command, including the read-only preflight. The importer requires the selected client, the specified account and both approved scopes. Acceptable identity scopes are defined in the existing GAMCP client. Protect the source credential and remove the temporary copy after successful enrollment under the operator's credential policy.
+**Only after explicit authorization for the Google grant**, continue in the same terminal. Open the private URL printed by the helper in the browser within five minutes. Confirm the chosen administrator and both permissions before consenting. Keep the URL, codes and credentials out of chat and recordings.
+
+```sh
+uv run --locked python -m deploy.pilot.consent --authorize
+```
+
+Check the terminal for success. The helper checks the granted scope set and [Google access token metadata](https://github.com/googleapis/google-auth-library-nodejs/blob/main/src/auth/oauth2client.ts) against the dedicated client and the existing administrator's Google subject. It requires a refresh token. It stores only the matched account metadata in the GAM decoded identity field and leaves the ID token null. It requests no OpenID, email, profile or broader group scope. If Google omits the subject, returns different scopes or fails verification, stop and review the grant in Google before retrying. A failed local check cannot undo a grant already accepted in the browser. Never substitute a typed account for verified identity or expand the scopes.
+
+A successful run publishes `$GAMCFGDIR/oauth2.txt` atomically with mode 0600 and refuses replacement. This does not import the profile, start an executor or submit a proposal.
+
+5. After consent, import the profile once. Obtain separate permission before running any executor command, including the read-only preflight. The importer requires the selected client, the specified account and both approved scopes. The consent helper enforces exact equality even though the general GAMCP client also accepts standard identity scopes. Protect the source credential and remove the temporary copy after successful enrollment under the operator's credential policy.
 
 ```sh
 docker run --rm --network none --read-only --user 0:0 \

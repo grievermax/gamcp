@@ -173,3 +173,8 @@ exclude = [
   "*.log",
   "pip-log.txt",
 ]
+
+[dependency-groups]
+dev = [
+    "google-auth-oauthlib>=1.2.2,<2",
+]
