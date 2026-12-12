@@ -266,6 +266,69 @@ class WorkdayTest(unittest.TestCase):
                 200,
             )
 
+    def test_pilot_pins_single_membership_before_start(self):
+        from deploy.pilot import membership
+
+        member = self.member.model_copy(update={"proposal_id": uuid4()})
+        member.change.values["email"] = "fixture@darulghufran.org"
+        submission = Submission(
+            id=uuid4(),
+            reason="Synthetic membership pilot",
+            items=[Artifact(approval_json=member.signed_bytes().decode())],
+        )
+        row = self.submit(submission.model_dump(mode="json")).json()["request"]
+        decision = {
+            **self.decision,
+            "id": row["id"],
+            "manifest_sha256": row["manifest_sha256"],
+            "selected_item_ids": [str(member.proposal_id)],
+        }
+        self.assertEqual(self.decide(decision).status_code, 200)
+        claim = self.claim()
+        expected = [
+            submission.id,
+            row["manifest_sha256"],
+            member.change.parent,
+            member.change.values["email"],
+        ]
+        for i, mismatch in enumerate(
+            (uuid4(), "a" * 64, "OTHER_GROUP", "other@darulghufran.org")
+        ):
+            invalid = expected.copy()
+            invalid[i] = mismatch
+            with self.assertRaises(ValueError):
+                membership.validate_target(claim, self.config, *invalid)
+        self.assertEqual(self.api.calls, [])
+        membership.preflight(self.api, member.change.parent)
+        self.assertEqual(self.api.calls, [])
+        membership.validate_target(claim, self.config, *expected)
+        self.assertEqual(self.run_claim(claim)["status"], "succeeded")
+        self.assertEqual(
+            self.api.calls,
+            [("POST", "directory/v1/groups/GROUP_ID/members", member.change.values)],
+        )
+        from httpx import HTTPStatusError
+
+        with self.assertRaises(HTTPStatusError):
+            self.run_claim(claim)
+        self.assertEqual(len(self.api.calls), 1)
+
+    def test_pilot_refuses_user_and_batch(self):
+        from deploy.pilot import membership
+
+        self.decide()
+        claim = self.claim()
+        with self.assertRaises(ValueError):
+            membership.validate_target(
+                claim,
+                self.config,
+                self.sub.id,
+                self.state["manifest_sha256"],
+                "GROUP_ID",
+                "fixture@darulghufran.org",
+            )
+        self.assertEqual(self.api.calls, [])
+
     def test_mcp_submission_and_readback(self):
         import asyncio
 

@@ -1,0 +1,25 @@
+name: gamcp-membership-pilot
+services:
+  executor:
+    profiles: [manual]
+    image: gamcp-membership-pilot:local
+    build: .
+    user: "48063:48063"
+    read_only: true
+    restart: "no"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - trust:/etc/gamcp-admin:ro
+      - journal:/var/lib/gamcp-admin
+      - oauth:/var/lib/gamcp-admin/gam:ro
+volumes:
+  trust:
+    external: true
+    name: gamcp-executor-trust
+  journal:
+    external: true
+    name: gamcp-executor-state
+  oauth:
+    external: true
+    name: gamcp-executor-oauth
