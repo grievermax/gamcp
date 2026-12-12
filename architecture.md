@@ -8,7 +8,7 @@ flowchart LR
     Owner["Workday owner"] --> BFF["Workday BFF"]
     BFF -->|Bearer + signed decision| Broker
     Broker --- Store[("Authoritative SQLite database")]
-    Worker["Privileged polling executor"] -->|Claim, start, result| Broker
+    Worker["Privileged executor"] -->|Claim, start, result| Broker
     Broker -->|Manifest and Ed25519 receipt| Worker
     Worker --- Journal[("Local attempt and password journal")]
     Worker -->|Directory API| Google["Google Workspace"]
@@ -25,6 +25,10 @@ flowchart LR
 | `gamcp.hub.security` | Check the Workday owner attestation against a pinned Sites subject and issuer. Sign a separate Ed25519 execution receipt and verify independently pinned issuer, key ID, audience, tenant, policy, subject, selected IDs, item, request, attempt and expiry. |
 | `gamcp.hub.client` | Connect only to the configured HTTPS origin. MCP submits up to 30 native artifacts with explicit dependencies and retrieves the original submission by UUID. |
 | `gamcp.hub.worker` | Poll one approved item, verify the native bytes and grant, obtain one successful start, persist the unique native UUID, reserve encrypted password pickup, call Google once, and report the outcome. |
+
+## Production onboarding
+
+The [production deployment](docs/workday-production-status.md) uses a manual runner in [deploy/pilot](deploy/pilot/onboarding.yaml). The ChatGPT connector has the producer role. The owner decides in Workday and an authorized host operator invokes one exact item at a time. The runner uses separate provisioning and membership profiles. It verifies the approved batch, request, digest, item, address and applicable group before starting a write. The custody process has no network or Google profile. A separate report command publishes recorded outcomes and custody events without claiming work. The general polling mode stays disabled.
 
 ## Storage and lifecycle
 

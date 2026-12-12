@@ -1,5 +1,9 @@
 # Operating the Workday GAMCP integration
 
+## Current production path
+
+For production use [ChatGPT onboarding](chatgpt-onboarding.md) and the [manual execution runbook](workday-production-status.md#controlled-execution-and-handoff). The deployed runner uses two restricted profiles. Keep the general polling executor and scheduling off. The generic installation and polling examples below describe a separate deployment mode.
+
 ## Installation and enrollment
 
 Install this revision into dedicated, administrator-managed environments on the broker and executor hosts. The examples use `/opt/ghufran-gamcp/bin` for installed console scripts. Give each service its own non-login OS account and local state directory. Keep code and configuration protected from the MCP producer. The executor's existing fixed state directory is `/var/lib/gamcp-admin`. Both executor modes must point at this same directory and the same native approval database.

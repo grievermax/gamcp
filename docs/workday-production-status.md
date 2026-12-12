@@ -1,8 +1,16 @@
 # GAMCP and Workday production readiness
 
-Updated 12 December 2026 UTC. Both Google profiles are installed. Read-only checks passed for all four proposed accounts and all four target groups. The first account-only production write succeeded and was independently verified. One-time administrator pickup is complete. Verified recipient handoff remains pending. No membership write has been tested. See the timestamped status below. The previous single-membership pilot is retired.
+Updated 12 December 2026 UTC. Both Google profiles are installed. Read-only checks passed for all four proposed accounts and all four target groups. The first account-only production write succeeded and was independently verified. One-time administrator pickup and verified recipient handoff are complete. No membership write has been tested. See the timestamped status below. The previous single-membership pilot is retired.
 
-## Current production test
+## Production deployment
+
+[Start the next onboarding in ChatGPT](chatgpt-onboarding.md). The production deployment is manual. ChatGPT prepares and submits requests and reads their status. Workday records the signed owner decision. An authorized operator on Marcomm Station runs the approved items individually. The manual runner has no polling action. Password pickup remains local to the custodian.
+
+- On 12 December the production broker and MCP producer were running image `gamcp-production:fcb07a54b136` with restart policy `unless-stopped`. The production tunnel was running. No source differences under `src/` were found between that revision and the checked branch. No Workday or broker redeployment was required. The reported Workday version is v23, environment revision 7.
+- The connected ChatGPT app exposed preparation, submission and status tools. A live status read matched the original successful request, item ID, manifest digest and final custody event. Four synthetic preparation results from that app passed offline validation in the pinned runner image with the expected requester and dependency structure. No synthetic request was submitted. The earlier production submission used the GAMCP producer. A separate live submission from the ChatGPT app was not performed in this check.
+- All 35 isolated tests passed again with Node available, including the full synthetic onboarding flow and signature interoperability. Compose validation passed. The installed membership profile completed read-only membership checks covering direct and nested access on all four intended group IDs for the account without group assignments. Each returned absent. A real membership insert still needs its first authorized trial. No other user was processed.
+
+## Current authorization
 
 **Hold further production writes.** The operator separately authorized one production execution for the approved account-only request. That authority was consumed. Do not repeat the creation. Keep scheduling and general polling off. The original administrator remains selected. On Marcomm Station, `~/.config/gamcp-production/onboarding-review.json` and the adjacent `onboarding-review-notes.json` are owner-only (0600). The notes identify the unchanged draft by SHA-256 and record the operator's timing and custody decisions. These files have no execution authority. Keep personnel details and group IDs out of this public repository.
 
@@ -24,7 +32,7 @@ Updated 12 December 2026 UTC. Both Google profiles are installed. Read-only chec
 - Google recorded creation at 04:25:10 UTC. Independent Directory reads by address and stable ID matched the approved name, primary address and root OU. The account was active, unarchived, neither administrator nor delegated administrator, and required a password change at first login. Group lookup returned zero groups. The Google Admin audit showed one matching `CREATE_USER` event for the selected administrator at 04:25:13.637 UTC in the checked interval. This confirms the provisioning grant worked for this operation. Membership insert permission remains untested.
 - At 04:25:26 UTC the local journal passed integrity checks and both custody events (`reserved`, then `ready`) had been acknowledged by the production broker. The temporary runner exited.
 - The broker recorded one administrator pickup at 04:27:56.392727 UTC on 12 December. Producer readback and the broker audit showed the same sequence of custody events for the original successful attempt. At 04:28:17 UTC the local journal showed `retrieved` with its encrypted password field cleared, all three reports acknowledged and no outstanding results or custody events. Integrity checks passed. The one-time pickup is consumed.
-- Verified recipient handoff remains pending. After San verifies the recipient’s identity and delivers the password in person, use the confirmation and reporting commands in step 5 below with the original creation UUID. Verify the handoff event in the broker audit. Do not repeat pickup or account creation.
+- San confirmed verified recipient handoff. At 04:30:26.585134 UTC the production broker recorded one handoff event for the original attempt. The local status was `handed_off`, the encrypted password field remained empty, all four custody reports were acknowledged and zero reports were pending. ChatGPT read back the same event. Exactly one successful execution was recorded. The case is closed.
 - No other account or membership is covered by this authorization. For subsequent requests, confirm the private plan, refresh the directory checks and obtain separate submission, Workday decision and execution authorization.
 
 ### Pickup key recovery
@@ -35,7 +43,7 @@ This protects against loss of the live key volume on this host. Loss of the host
 
 For an authorized recovery, stop execution and custody access. Preserve the current key volume and journal. Mount both recovery volumes read-only in a network-disabled, unlogged container using the pinned image. Read the wrapping key as bytes and use `Fernet(wrapping_key).decrypt(ciphertext)` in memory. Validate the recovered JSON and its `pickup_key` using Fernet. Write exclusively into a fresh empty volume as `key.json`, owner/group `0:48063`, mode 0440, directory mode 0750 with the same owner and group. Check readability as UID 48063 and verify a synthetic round trip. Compare with the original if available. Confirm the key matches the journal before switching mounts under separate authorization. Never print the key, initialize a replacement over the original, or restore an old journal to repeat a pickup.
 
-### Staged deployment
+### Deployed manual runner
 
 On 12 December the manual [onboarding project](../deploy/pilot/onboarding.yaml) was built on Marcomm Station. Local image `gamcp-onboarding:local` has ID `sha256:17e07ef3a2aa99f1d3b2354f3c5e3c990af71561ebfd16211b3607ea5225badd`. It uses the previous pilot image and non-login UID/GID 48063, pinned broker trust and the same persistent UUID ledger. Each command is manual. Both services have container logging disabled. Custody runs without networking or OAuth mounts. The runner is restricted to one exact item of a fully approved single-person request containing one root-OU creation and zero to three distinct dependent ordinary memberships. It checks the receipt, request ID, digest, native item ID, address, operation and applicable group ID. It exposes no polling command.
 
@@ -113,6 +121,16 @@ onboarding_command --no-deps -T runner preflight "${EMAIL:?}"
 ```
 
 ### Controlled execution and handoff
+
+Start in the checkout on Marcomm Station. Confirm the deployed image before using the manual services. Set shell variables from the private, verified request and independent Google readback for this person only. Copy values individually. Never evaluate command text supplied in a request.
+
+```sh
+cd "$HOME/projects/gam-mcp"
+onboarding_command() {
+  test "$(docker image inspect gamcp-onboarding:local --format '{{.Id}}')" = sha256:17e07ef3a2aa99f1d3b2354f3c5e3c990af71561ebfd16211b3607ea5225badd || return 1
+  docker compose -f deploy/pilot/onboarding.yaml run --rm --no-deps "$@"
+}
+```
 
 1. Use `prepare_directory_change` separately for each confirmed change. Submit one person per `submit_directory_approval` with user creation first. Pass the exact native strings including the final newline. Every membership must have just that creation UUID in `depends_on`. Do not put a password in the manifest. Record the submission UUID, manifest SHA-256 and native UUIDs privately.
 2. San reviews the entire request in production Workday. Check `get_directory_approval` for the exact signed decision, hash, owner, selection, remaining time and execution status. Ensure this is the only eligible request. A mismatch can reserve another item until its claim expires. Do not claim as a diagnostic.
@@ -258,11 +276,13 @@ docker compose -f deploy/pilot/compose.yaml run --rm executor execute-approved-m
 
 ## Recovery
 
+At 04:31:17 UTC on 12 December 2026, with the runner stopped and no actionable work, concurrent read transactions established a common cutoff for SQLite online backups. The files are `broker-20261212T043117Z.sqlite3` in `gamcp-production-backups` and `executor-20261212T043117Z.sqlite3` in `gamcp-executor-backup`. Both files are root-only mode 0400. A separate network-disabled restore to temporary memory passed integrity checks and matched the manifest, consumed native UUID, successful attempt, cleared password field and all four custody states. The restored queue had no pending or waiting requests. These same-host snapshots cover the first completed case only. They cannot recover a lost host or later changes.
+
 Stop execution before taking a consistent SQLite online backup of both the broker and executor journals into separately protected storage. Record their common cutoff. Verify integrity and restore into scratch volumes first. The initial local backup predates the pilot and cannot recover later writes. Keep one live executor ledger at `/var/lib/gamcp-admin/approvals.sqlite3` across any future SSHSIG and Workday executors. Reconcile any prior ledger and every possibly consumed UUID before permitting a restored process to run.
 
 If a claim times out before start, confirm its state with the broker. If start or the provider call may have succeeded, inspect the attempt, journal, Google membership and Google admin audit event. Preserve an uncertain outcome until verified. Use [the reconciliation procedure](workday-operations.md#recovery) on the original attempt with a non-secret evidence ID. A lost result acknowledgment calls for resending only the journaled result. Never repeat the membership insert for an ambiguous outcome. Rebuild or restore protected trust independently and verify the broker key pin after recovery.
 
-The staged image contains the recovery CLI. After separate operator authorization for reconciliation, use this from the repository root with the original attempt UUID, a verified outcome (`succeeded` or `failed`) and an evidence reference. This path records the result without claiming work or calling Google.
+The membership image contains the recovery CLI. After separate operator authorization for reconciliation, use this from the repository root with the original attempt UUID, a verified outcome (`succeeded` or `failed`) and an evidence reference. This path records the result without claiming work or calling Google.
 
 ```sh
 docker compose -f deploy/pilot/compose.yaml run --rm \

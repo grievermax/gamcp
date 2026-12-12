@@ -23,6 +23,8 @@ The connector uses an outbound Cloudflare Tunnel. Both `cloudflared` and the MCP
 
 ## Reports and approval
 
+For production onboarding, use the [ChatGPT and Workday guide](docs/chatgpt-onboarding.md). The SSH signature procedure below is the independent legacy path.
+
 Authorize the report profile with the Google Reports API audit and usage read-only scopes. Restart GAMCP and refresh tools in ChatGPT after consent. Audit and usage tools use Google's page tokens and preserve delayed-data warnings. [Workspace Reports API scopes](https://developers.google.com/workspace/admin/reports/auth)
 
 The MCP server can prepare one expiring proposal for a user, group, membership, email alias, organizational unit, domain, or domain alias. The proposal contains the target, operation, and exact requested fields. Review the `approval_json` returned by the tool with `gamcp-admin proposal.json`. Save the JSON exactly as returned, including the final newline.
@@ -43,4 +45,4 @@ Based on [GAMCP](https://github.com/ktibbs9417/gamcp), which uses [GAM7](https:/
 
 ## Workday approvals
 
-The optional Workday broker accepts immutable directory proposals and verified owner decisions. A separate polling executor verifies Ed25519 receipts before using its Google write profile. See the [architecture](architecture.md), [operator runbook](docs/workday-operations.md), and [agent guidance](AGENTS.md).
+The production Workday broker accepts immutable directory proposals and verified owner decisions. A separate [manual executor](docs/workday-production-status.md#controlled-execution-and-handoff) verifies Ed25519 receipts before using the operation-specific Google profile. Polling is disabled. See the [architecture](architecture.md), [operator runbook](docs/workday-operations.md), and [agent guidance](AGENTS.md).

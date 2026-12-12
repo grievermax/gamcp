@@ -2,6 +2,7 @@
 
 GAMCP runs the read-oriented Google Workspace MCP server and prepares canonical directory change proposals. The optional Workday integration has separate broker, producer and executor entry points. Start with [the architecture](architecture.md) and [the operator runbook](docs/workday-operations.md).
 
+- For production onboarding follow the [ChatGPT guide](docs/chatgpt-onboarding.md) and [current deployment record](docs/workday-production-status.md). Use a fresh request for one person at a time. A Workday decision and authorization for host execution are separate. Never use polling to check readiness.
 - Make GAMCP changes in this repository. Treat the two Workday handoff documents as interface specifications. The owner coordinates changes to either Workday Site with its agent.
 - Preserve the exact native proposal bytes, UUID and 30-minute validity limit. Keep the legacy SSHSIG CLI and the Workday receipt verifier independently authenticated and share the executor's native UUID ledger across both.
 - Derive review fields and provider calls from the same validated native artifact. Changes to an executable field require a matching review projection and regression case.
