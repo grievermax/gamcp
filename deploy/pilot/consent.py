@@ -28,9 +28,7 @@ class ConsentError(Exception):
     """Only fixed, non-sensitive messages may reach the terminal."""
 
 
-def prepare(base, account, *, user_creation=False):
-    membership = base / "gamcp-production/membership-consent"
-    directory = base / "gamcp-production/user-consent" if user_creation else membership
+def check_private_directory(directory):
     info = directory.lstat()
     if (
         not stat.S_ISDIR(info.st_mode)
@@ -39,9 +37,42 @@ def prepare(base, account, *, user_creation=False):
         or (directory / "oauth2.txt").is_symlink()
     ):
         raise ConsentError("Use a private consent directory with no existing profile.")
+
+
+def prepare(base, account, *, user_creation=False, reuse_membership_client=False):
+    if reuse_membership_client and not user_creation:
+        raise ConsentError("Client reuse is only available for the user profile.")
+    membership = base / "gamcp-production/membership-consent"
+    directory = base / "gamcp-production/user-consent" if user_creation else membership
+    for folder in {directory, membership}:
+        check_private_directory(folder)
     readers = [base / "gam7-ghufran", base / "gam7-ghufran-reports"]
-    check_client(directory, readers + ([membership] if user_creation else []))
-    client = desktop_client(directory)
+    previous = None
+    if reuse_membership_client:
+        if (directory / "oauth2.txt").exists():
+            raise ConsentError("User profile already exists. Refusing to replace it.")
+        client = desktop_client(membership)
+        saved = membership / "oauth2.txt"
+        metadata = saved.lstat()
+        if (
+            not stat.S_ISREG(metadata.st_mode)
+            or metadata.st_uid != os.geteuid()
+            or metadata.st_mode & 0o077
+        ):
+            raise ConsentError("Expected a private membership profile.")
+        previous = json.loads(saved.read_bytes())
+        validate(previous, account, client)
+        if set(previous["scopes"]) != SCOPES:
+            raise ConsentError(
+                "Membership profile does not have the exact pilot scopes."
+            )
+        for reader in readers:
+            existing = json.loads((reader / "client_secrets.json").read_bytes())
+            if client["client_id"] == existing["installed"]["client_id"]:
+                raise ConsentError("Cannot reuse a directory or reports reader client.")
+    else:
+        check_client(directory, readers + ([membership] if user_creation else []))
+        client = desktop_client(directory)
     # The existing directory profile supplies the enrolled email-to-subject mapping.
     # Never send its tokens to Google or copy its credentials to the new profile.
     reference = json.loads((readers[0] / "oauth2.txt").read_bytes())
@@ -53,6 +84,10 @@ def prepare(base, account, *, user_creation=False):
         or not identity.get("sub")
         or identity.get("aud") != reference["client_id"]
         or client["client_id"] == reference["client_id"]
+        or (
+            previous is not None
+            and previous["decoded_id_token"].get("sub") != identity["sub"]
+        )
     ):
         raise ConsentError(
             "Administrator does not match the existing directory identity."
@@ -346,7 +381,12 @@ def main():
     parser.add_argument(
         "--user-creation",
         action="store_true",
-        help="Use the separate user-only desktop client and profile.",
+        help="Create a separate profile for user provisioning.",
+    )
+    parser.add_argument(
+        "--reuse-membership-client",
+        action="store_true",
+        help="Use the enrolled membership desktop client for a separate user grant.",
     )
     args = parser.parse_args()
     scopes = USER_SCOPES if args.user_creation else SCOPES
@@ -358,7 +398,10 @@ def main():
     try:
         account = os.environ.get("PILOT_ACCOUNT", "")
         directory, client, subject = prepare(
-            Path.home() / ".config", account, user_creation=args.user_creation
+            Path.home() / ".config",
+            account,
+            user_creation=args.user_creation,
+            reuse_membership_client=args.reuse_membership_client,
         )
         print("Dedicated client and enrolled administrator match. Requested scopes:")
         print(*sorted(scopes), sep="\n")

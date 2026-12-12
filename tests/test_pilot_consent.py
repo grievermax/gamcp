@@ -415,6 +415,74 @@ class ConsentTest(unittest.TestCase):
                 )
         self.assertEqual(consent.SCOPES, EXPECTED)
 
+    def reuse_fixture(self):
+        directory = self.base / "gamcp-production/user-consent"
+        directory.mkdir(mode=0o700)
+        previous = {
+            "client_id": self.client["client_id"],
+            "client_secret": self.client["client_secret"],
+            "refresh_token": "membership-only",
+            "scopes": sorted(EXPECTED),
+            "decoded_id_token": {"email": self.account, "sub": self.subject},
+        }
+        consent.save(self.destination, previous)
+        return directory, previous
+
+    def test_reuse_enrolled_client_with_separate_user_profile(self):
+        directory, previous = self.reuse_fixture()
+        before = self.output.read_bytes()
+        options = {"user_creation": True, "reuse_membership_client": True}
+        destination, client, subject = consent.prepare(
+            self.base, self.account, **options
+        )
+        self.assertEqual(destination, directory)
+        self.assertEqual(client, self.client)
+        flow = Mock()
+        flow.credentials = self.credentials(
+            scopes=consent.USER_SCOPES, granted_scopes=consent.USER_SCOPES
+        )
+        with (
+            patch.object(
+                consent.InstalledAppFlow, "from_client_config", return_value=flow
+            ) as factory,
+            patch.object(consent, "receive_callback", return_value="fixture"),
+            patch("httpx.post", side_effect=self.tokeninfo),
+            patch.dict(self.detail, {"scope": " ".join(consent.USER_SCOPES)}),
+        ):
+            consent.authorize(
+                destination, client, self.account, subject, user_creation=True
+            )
+        self.assertEqual(set(factory.call_args.kwargs["scopes"]), consent.USER_SCOPES)
+        data = json.loads((directory / "oauth2.txt").read_bytes())
+        self.assertEqual(set(data["scopes"]), consent.USER_SCOPES)
+        self.assertEqual(data["client_id"], previous["client_id"])
+        self.assertNotEqual(data["refresh_token"], previous["refresh_token"])
+        self.assertEqual(self.output.read_bytes(), before)
+        self.assertFalse((directory / "client_secrets.json").exists())
+        with self.assertRaises(consent.ConsentError):
+            consent.prepare(self.base, self.account, **options)
+
+    def test_reuse_refuses_wrong_account_scopes_or_reader(self):
+        _, previous = self.reuse_fixture()
+        options = {"user_creation": True, "reuse_membership_client": True}
+        with self.assertRaises(consent.ConsentError):
+            consent.prepare(self.base, self.account, reuse_membership_client=True)
+        for delta in (
+            {"decoded_id_token": {"email": self.account, "sub": "wrong"}},
+            {"scopes": sorted(EXPECTED | consent.USER_SCOPES)},
+            {"scopes": sorted(EXPECTED | {"openid"})},
+            {"client_id": "other"},
+        ):
+            self.output.write_text(json.dumps({**previous, **delta}))
+            with self.assertRaises((consent.ConsentError, ValueError)):
+                consent.prepare(self.base, self.account, **options)
+        self.output.write_text(json.dumps(previous))
+        (self.base / "gam7-ghufran-reports/client_secrets.json").write_text(
+            json.dumps({"installed": self.client})
+        )
+        with self.assertRaises(consent.ConsentError):
+            consent.prepare(self.base, self.account, **options)
+
     def test_invalid_port_rejected_before_consent(self):
         for port in ("0", "1023", "65536"):
             with (

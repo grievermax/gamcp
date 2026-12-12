@@ -20,11 +20,13 @@ On 12 December the manual [onboarding project](../deploy/pilot/onboarding.yaml) 
 
 The separate `gamcp-users-oauth` and `gamcp-onboarding-key` volumes were initialized offline. Key permissions and encryption round trip passed. Never rerun [initialization](../deploy/pilot/prepare_custody.py) on populated volumes. Protect and back up the key separately from the journal before live use. Losing it requires normal password reset for pending pickups. Docker administrators remain within the trust boundary. Both OAuth volumes were empty at staging. No executor was activated. The saved membership profile remains in the private host consent directory. User consent and installation are pending.
 
-All 33 isolated tests passed. Coverage includes the full four-item synthetic request, distinct OAuth scopes, account-only operation, wrong targets, elevated roles, partial decisions, duplicate execution, uncertain outcomes, one-time pickup and handoff reporting. The built image loaded a synthetic user profile as the dedicated identity in temporary storage and refused replacement. No test establishes live user insert or group insert success.
+All 35 isolated tests passed, including client reuse, separate scope checks and preservation of the existing profile. Coverage includes the full four-item synthetic request, distinct OAuth scopes, account-only operation, wrong targets, elevated roles, partial decisions, duplicate execution, uncertain outcomes, one-time pickup and handoff reporting. The built image loaded a synthetic user profile as the dedicated identity in temporary storage and refused replacement. No test establishes live user insert or group insert success.
 
 ### Authorization and preflight
 
-Use a **different** Google Desktop client for the user profile. Save the JSON as `~/.config/gamcp-production/user-consent/client_secrets.json` (0600). Use the same administrator. The new client requests [admin.directory.user](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/insert) and customer read only. The Google user scope also permits other user changes, including deletions, even though this runner has no such operation. The original membership profile and its two scopes remain unchanged.
+**Reuse the existing GAMCP desktop client.** On 12 December at 04:04 UTC, Google’s live token metadata matched the saved membership profile and the two Workspace grant events. The token covered only `admin.directory.group.member` and `admin.directory.customer.readonly`. The separate directory reader has `admin.directory.user.readonly`. Neither token has [admin.directory.user](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/insert). The host had no saved user provisioning profile and neither executor volume contained a profile. This checks granted permissions. The Cloud project's configured scope list was not independently inspected.
+
+The helper's offline client-reuse check passed. Reuse retains the existing membership file and requests a separate user token for the same administrator and desktop client. It requests only `admin.directory.user` and `admin.directory.customer.readonly`. The Google user scope permits changes beyond account creation, including deletion. The runner restricts user operations to creation. The helper rejects broader or partial scope sets, including a combined three-scope token. [Google desktop OAuth](https://developers.google.com/identity/protocols/oauth2/native-app) requires a fresh authorization flow to obtain the additional permission. Live consent with this client-reuse option is untested. If Google returns a combined grant, stop and review the evidence. Do not relax validation. A distinct desktop client remains available by omitting `--reuse-membership-client` and using its protected JSON in `user-consent`.
 
 In a private terminal use one loopback forward to port 18769 as described below. Run the offline check first.
 
@@ -33,16 +35,16 @@ cd "$HOME/projects/gam-mcp"
 umask 077
 read -r -p 'Approved administrator primary address: ' PILOT_ACCOUNT
 export PILOT_ACCOUNT
-uv run --locked python -m deploy.pilot.consent --user-creation
+uv run --locked python -m deploy.pilot.consent --user-creation --reuse-membership-client
 ```
 
-Only after permission for the new grant, use the following interactive command. The optional audit verification is described below. It requires a fresh event on the user client. The default without the flag requires a direct subject.
+Only after permission for the new grant, use the following interactive command. The optional audit verification is described below. It requires a fresh authorization event for the exact user scope set on this client. Keep the consent window exclusive to this enrollment. The default without the flag requires a direct subject.
 
 ```sh
-uv run --locked python -m deploy.pilot.consent --user-creation --authorize --verify-via-audit --port 18769
+uv run --locked python -m deploy.pilot.consent --user-creation --reuse-membership-client --authorize --verify-via-audit --port 18769
 ```
 
-After authorization for offline installation, verify the pinned image and install each profile once. Skip any already installed profile after verifying its identity and scope set. The importer refuses replacement.
+After authorization for offline installation, verify the pinned image and install each profile once. For the shared client, pass the membership desktop JSON to both imports. If a separate user client was chosen, use `user-consent` as the last argument to the second call instead. Skip any already installed profile after verifying its identity and scope set. The importer refuses replacement.
 
 ```sh
 IMAGE=sha256:17e07ef3a2aa99f1d3b2354f3c5e3c990af71561ebfd16211b3607ea5225badd
@@ -50,11 +52,13 @@ test "$(docker image inspect gamcp-onboarding:local --format '{{.Id}}')" = "$IMA
 install_onboarding_profile() {
   docker run --rm --network none --read-only --user 0:0 \
     --security-opt no-new-privileges -e PILOT_ACCOUNT \
-    -v "$HOME/.config/gamcp-production/$1:/consent:ro" -v "$2:/oauth" \
+    --mount "type=bind,src=$HOME/.config/gamcp-production/$1/oauth2.txt,dst=/consent/oauth2.txt,readonly" \
+    --mount "type=bind,src=$HOME/.config/gamcp-production/$4/client_secrets.json,dst=/consent/client_secrets.json,readonly" \
+    -v "$2:/oauth" \
     --entrypoint /app/.venv/bin/python "$IMAGE" -m deploy.pilot.import_profile "$3"
 }
-install_onboarding_profile membership-consent gamcp-executor-oauth install
-install_onboarding_profile user-consent gamcp-users-oauth install-user
+install_onboarding_profile membership-consent gamcp-executor-oauth install membership-consent
+install_onboarding_profile user-consent gamcp-users-oauth install-user membership-consent
 ```
 
 After explicit permission for read-only preflight, use the confirmed private email. The new-account check expects a verified tenant and a Google user lookup returning 404. Independently rule out group aliases, deleted accounts and pending provisioning.
