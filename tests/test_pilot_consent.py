@@ -11,7 +11,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -225,6 +225,152 @@ class ConsentTest(unittest.TestCase):
                     self.credentials(), self.client, self.account, self.subject
                 )
         self.assertFalse(self.output.exists())
+
+    def grant(self):
+        return {
+            "id": {"customerId": "tenant", "time": "2026-01-01T01:00:03.000Z"},
+            "actor": {"email": self.account, "profileId": self.subject},
+            "events": [
+                {
+                    "name": "authorize",
+                    "parameters": [
+                        {"name": "client_id", "value": self.client["client_id"]},
+                        {"name": "scope", "multiValue": sorted(EXPECTED)},
+                    ],
+                }
+            ],
+        }
+
+    @property
+    def window(self):
+        start = datetime(2026, 1, 1, 1, tzinfo=timezone.utc)
+        return start, start + timedelta(seconds=10)
+
+    def test_missing_subject_requires_opt_in_and_fresh_independent_evidence(self):
+        del self.detail["sub"]
+        tenant = httpx.Response(
+            200,
+            request=httpx.Request("GET", "https://example.invalid"),
+            json={"id": "tenant", "customerDomain": "darulghufran.org"},
+        )
+        with (
+            patch("httpx.post", side_effect=self.tokeninfo),
+            patch("httpx.get", return_value=tenant) as get,
+            patch.object(consent, "AdminAPI") as reader,
+            patch.object(consent, "sleep") as delay,
+        ):
+            with self.assertRaises(consent.ConsentError):
+                consent.make_profile(
+                    self.credentials(), self.client, self.account, self.subject
+                )
+            get.assert_not_called()
+            reader.return_value.request.side_effect = [
+                {},
+                {"nextPageToken": "fixture"},
+                {"items": [self.grant()]},
+            ]
+            result = consent.make_profile(
+                self.credentials(),
+                self.client,
+                self.account,
+                self.subject,
+                audit_window=self.window,
+            )
+            self.assertEqual(
+                result["decoded_id_token"], {"email": self.account, "sub": self.subject}
+            )
+            self.assertEqual(set(result["scopes"]), EXPECTED)
+            self.assertIsNone(result["id_token"])
+            self.assertEqual(reader.call_args.args[1], consent.REPORT_SCOPES)
+            self.assertEqual(reader.call_args.args[0].name, "gam7-ghufran-reports")
+            self.assertEqual(reader.return_value.request.call_count, 3)
+            delay.assert_called_once()
+            get.assert_called_once()
+            self.assertEqual(
+                get.call_args.args[0],
+                "https://admin.googleapis.com/admin/directory/v1/customers/my_customer",
+            )
+            self.assertEqual(
+                get.call_args.kwargs["headers"]["Authorization"],
+                "Bearer fixture-access",
+            )
+            self.assertNotIn("fixture-access", str(reader.mock_calls))
+
+    def test_audit_never_overrides_conflicting_token_identity(self):
+        for changed in (
+            {"sub": "other"},
+            {"user_id": "other"},
+            {"email": "wrong"},
+            {"email_verified": False},
+            {"scope": self.scope + " openid"},
+        ):
+            with (
+                self.subTest(changed=changed),
+                patch.dict(self.detail, changed),
+                patch("httpx.post", side_effect=self.tokeninfo),
+                patch.object(consent, "verify_audit") as verify,
+            ):
+                with self.assertRaises(consent.ConsentError):
+                    consent.make_profile(
+                        self.credentials(),
+                        self.client,
+                        self.account,
+                        self.subject,
+                        audit_window=self.window,
+                    )
+                verify.assert_not_called()
+
+    def test_stale_ambiguous_or_unrelated_grants_cannot_verify_identity(self):
+        def match(items):
+            reports = Mock()
+            reports.request.return_value = {"items": items}
+            return consent.audit_match(
+                reports,
+                *self.window,
+                self.client["client_id"],
+                "tenant",
+                self.account,
+                self.subject,
+            )
+
+        self.assertFalse(match([]))
+        other = self.grant()
+        other["events"][0]["parameters"][0]["value"] = "other"
+        self.assertFalse(match([other]))
+        with self.assertRaises(consent.ConsentError):
+            match([self.grant(), self.grant()])
+        for path, value in (
+            (("actor", "profileId"), "wrong"),
+            (("actor", "email"), "wrong"),
+            (("id", "customerId"), "other"),
+            (("id", "time"), "2026-01-01T00:59:59Z"),
+            (("id", "time"), "2026-01-01T01:01:01Z"),
+            (("events", 0, "name"), "revoke"),
+            (("events", 0, "parameters", 1, "multiValue"), [*EXPECTED, "openid"]),
+        ):
+            row = self.grant()
+            obj = row
+            for part in path[:-1]:
+                obj = obj[part]
+            obj[path[-1]] = value
+            with self.subTest(path=path), self.assertRaises(consent.ConsentError):
+                match([row])
+
+    def test_wrong_tenant_stops_before_reports(self):
+        tenant = httpx.Response(
+            200,
+            request=httpx.Request("GET", "https://example.invalid"),
+            json={"id": "tenant", "customerDomain": "other.invalid"},
+        )
+        with (
+            patch("httpx.get", return_value=tenant),
+            patch.object(consent, "AdminAPI") as api,
+        ):
+            with self.assertRaises(consent.ConsentError):
+                consent.verify_audit(
+                    self.credentials(), self.account, self.subject, self.window
+                )
+            api.assert_not_called()
 
     def test_invalid_port_rejected_before_consent(self):
         for port in ("0", "1023", "65536"):

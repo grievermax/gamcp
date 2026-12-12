@@ -8,15 +8,16 @@ import os
 import stat
 import sys
 import tempfile
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from google_auth_oauthlib.flow import InstalledAppFlow
 
-from gamcp.google_api import GOOGLE_TOKEN_ENDPOINT
+from gamcp.google_api import GOOGLE_TOKEN_ENDPOINT, REPORT_SCOPES, AdminAPI
 from gamcp.hub.protocol import TENANT
 
 from .import_profile import check_client, desktop_client, validate
@@ -58,7 +59,82 @@ def prepare(base, account):
     return directory, client, identity["sub"]
 
 
-def make_profile(credentials, client, account, subject):
+def audit_match(reports, start, end, client_id, tenant_id, account, subject):
+    """Require one unambiguous grant across all actors for this dedicated client."""
+    query = {
+        "startTime": start.isoformat().replace("+00:00", "Z"),
+        "maxResults": 100,
+        "fields": "nextPageToken,items(id(time,customerId),actor(email,profileId),events(name,parameters(name,value,multiValue)))",
+    }
+    found = False
+    for _ in range(10):
+        page = reports.request(
+            "GET", "reports/v1/activity/users/all/applications/token", query=query
+        )
+        for item in page.get("items", []):
+            for event in item["events"]:
+                params = {p["name"]: p for p in event.get("parameters", [])}
+                if params.get("client_id", {}).get("value") != client_id:
+                    continue
+                if event["name"] == "activity":
+                    continue
+                stamp = datetime.fromisoformat(
+                    item["id"]["time"].replace("Z", "+00:00")
+                )
+                if (
+                    found
+                    or event["name"] != "authorize"
+                    or not start <= stamp <= end
+                    or item["id"].get("customerId") != tenant_id
+                    or item["actor"].get("email") != account
+                    or item["actor"].get("profileId") != subject
+                    or set(params.get("scope", {}).get("multiValue", [])) != SCOPES
+                ):
+                    raise ConsentError(
+                        "Conflicting or ambiguous Google authorization history."
+                    )
+                found = True
+        if not page.get("nextPageToken"):
+            return found
+        query["pageToken"] = page["nextPageToken"]
+    raise ConsentError("Could not verify the complete Google authorization window.")
+
+
+def verify_audit(credentials, account, subject, window):
+    # The new token only makes a tenant GET. The separate Reports reader sees
+    # no pilot token material. An audit event correlates a grant, not a token ID.
+    response = httpx.get(
+        "https://admin.googleapis.com/admin/directory/v1/customers/my_customer",
+        params={"fields": "id,customerDomain"},
+        headers={"Authorization": "Bearer " + credentials.token},
+        follow_redirects=False,
+        timeout=20,
+    )
+    response.raise_for_status()
+    tenant = response.json()
+    if tenant.get("customerDomain") != TENANT or not tenant.get("id"):
+        raise ConsentError("Google did not confirm the enrolled Workspace tenant.")
+    reports = AdminAPI(Path.home() / ".config/gam7-ghufran-reports", REPORT_SCOPES)
+    print(
+        "No subject in token metadata. Checking the fresh Google authorization event."
+    )
+    deadline = monotonic() + 300
+    while True:
+        if audit_match(
+            reports, *window, credentials.client_id, tenant["id"], account, subject
+        ):
+            print(
+                "Administrator verified by matching the tenant and Google authorization event."
+            )
+            return
+        if monotonic() >= deadline:
+            raise ConsentError(
+                "No matching fresh Google grant appeared. Review the audit log before retrying."
+            )
+        sleep(10)
+
+
+def make_profile(credentials, client, account, subject, *, audit_window=None):
     granted = credentials.granted_scopes
     if isinstance(granted, str):
         granted = granted.split()
@@ -96,10 +172,19 @@ def make_profile(credentials, client, account, subject):
         )
     if (
         not subject
-        or detail.get("sub") != subject
         or detail.get("email", account) != account
+        or detail.get("email_verified", True) not in (True, "true")
+        or any(detail[key] != subject for key in ("sub", "user_id") if key in detail)
     ):
-        raise ConsentError("Google did not confirm the enrolled administrator subject.")
+        raise ConsentError(
+            "Google token identity conflicts with the enrolled administrator."
+        )
+    if "sub" not in detail:
+        if audit_window is None:
+            raise ConsentError(
+                "Google omitted the administrator subject. No profile saved."
+            )
+        verify_audit(credentials, account, subject, audit_window)
 
     # GAM's account metadata comes from the matched local mapping. No ID token
     # is requested, synthesized or copied from another OAuth client.
@@ -187,15 +272,27 @@ def receive_callback(flow, account, port):
     return callback
 
 
-def authorize(directory, client, account, subject, port=8769):
+def authorize(
+    directory, client, account, subject, port=8769, *, verify_via_audit=False
+):
     flow = InstalledAppFlow.from_client_config(
         {"installed": client}, scopes=sorted(SCOPES), autogenerate_code_verifier=True
     )
+    started = datetime.now(timezone.utc)
     callback = receive_callback(flow, account, port)
+    received = datetime.now(timezone.utc)
     flow.fetch_token(authorization_response=callback, timeout=30)
     credentials = flow.credentials
     try:
-        profile = make_profile(credentials, client, account, subject)
+        window = None
+        if verify_via_audit:
+            window = (
+                max(started, received - timedelta(seconds=60)),
+                datetime.now(timezone.utc) + timedelta(seconds=5),
+            )
+        profile = make_profile(
+            credentials, client, account, subject, audit_window=window
+        )
     except httpx.HTTPError:
         raise ConsentError(
             "Google token verification failed. Check the grant before retrying."
@@ -216,6 +313,11 @@ def main():
         default=8769,
         help="Loopback callback port matching both ends of the SSH forward.",
     )
+    parser.add_argument(
+        "--verify-via-audit",
+        action="store_true",
+        help="If Google omits the token subject, allow tenant and fresh grant correlation via the separate Reports reader.",
+    )
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
         parser.error("Choose a port between 1024 and 65535.")
@@ -232,7 +334,14 @@ def main():
             return
         if not sys.stdin.isatty() or not sys.stdout.isatty():
             raise ConsentError("Run consent in a private interactive terminal.")
-        authorize(directory, client, account, subject, args.port)
+        authorize(
+            directory,
+            client,
+            account,
+            subject,
+            args.port,
+            verify_via_audit=args.verify_via_audit,
+        )
         print("Verified and saved oauth2.txt locally. Import is a separate step.")
     except ConsentError as exc:
         raise SystemExit(str(exc)) from None
