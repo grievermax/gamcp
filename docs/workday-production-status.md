@@ -1,15 +1,14 @@
 # GAMCP and Workday production readiness
 
-Updated 12 December 2026 UTC. **Hold the import and membership pilot for account selection.** A production approval expired without execution. The proposed member gained super administrator status after the decision. The dedicated profile is saved on Marcomm Station. It has not been imported or used by the executor. Keep all executor scheduling off.
+Updated 12 December 2026 UTC. **The executor administrator is confirmed. The pilot member and permission for import and read-only preflight remain open.** A production approval expired without execution. The proposed member gained super administrator status after the decision. The dedicated profile is saved on Marcomm Station. It has not been imported or used by the executor. Keep all executor scheduling off.
 
 This repository is public. Keep personal identifiers, live request links, OAuth files, tokens, private keys and private group membership details in the operator environment.
 
 ## Current decision
 
-- San named the original proposed member as the administrator. The grant already on disk belongs to the other administrator. At 03:24 UTC on 12 December, the directory confirmed that the newly named account was active and held super administrator privileges. Both authorization events found for the dedicated client since 02:30 UTC belonged to the prior administrator. The account choice does not authorize another grant or an execution.
-- Confirm the executor identity and the intended group member separately. Prefer a different, non-administrator test member if the newly named administrator will execute the change. Retain one ordinary membership with default delivery and review the potential mail and resource access.
-- Never relabel the saved profile or import it for a different account. The existing helper binds consent to the original read profile and refuses to overwrite an existing credential. Switching administrators requires separate enrollment against the new account’s verified identity and explicit consent for the same two scopes. Preserve the existing profile during preparation.
-- Obtain separate authorization for offline import of the correct profile and the read-only executor preflight. Keep the executor and timer off.
+- San reconfirmed the original administrator associated with the saved dedicated OAuth profile. The proposed group member is a different account. A fresh offline check verified the administrator mapping, dedicated client, exact two scopes, refresh material and file mode 0600. Keep this profile. No new consent or credential change is needed at this stage.
+- A fresh directory read confirmed that the proposed member still has super administrator privileges and is outside the two-person group, directly and indirectly. Prefer an existing non-administrator test user. San may instead explicitly retain the original proposed member after reviewing the change in privileges. The proposed role remains `MEMBER` with default delivery. Check group mail and resource access before submission.
+- Obtain authorization to import the existing profile offline and run a one-time read-only preflight for the confirmed target. The preflight starts a temporary process for tenant and membership reads. It makes no claim and performs no directory write. Leave scheduling and polling off.
 - After those checks, use a fresh 30-minute proposal and a new personal Workday decision. Require separate explicit authorization for the single execution. Never replay the expired approval.
 
 ## Evidence
@@ -96,7 +95,7 @@ A successful run publishes `$GAMCFGDIR/oauth2.txt` atomically with mode 0600 and
 
 ### Remaining operator steps
 
-5. The commands below apply to the original profile only if its account is reconfirmed. After approval for offline installation, import the matching profile once. Obtain separate permission before running any executor command, including the read-only preflight. The importer requires the selected client, the specified account and both approved scopes. The consent helper enforces exact equality even though the general GAMCP client also accepts standard identity scopes. Protect the source credential and remove the temporary copy after successful enrollment under the operator's credential policy.
+5. After authorization for offline installation, import the confirmed original profile once. Obtain separate permission before running any executor command, including the read-only preflight. The importer requires the selected client, the specified account and both approved scopes. The consent helper enforces exact equality even though the general GAMCP client also accepts standard identity scopes. Protect the source credential and remove the temporary copy after successful enrollment under the operator's credential policy.
 
 ```sh
 cd "$HOME/projects/gam-mcp"
