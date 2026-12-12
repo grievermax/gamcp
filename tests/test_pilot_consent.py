@@ -1,16 +1,17 @@
-"""No browser, network, real profiles, or Google grant required."""
+"""Synthetic loopback OAuth tests with no external requests or real credentials."""
 
 import io
 import json
 import logging
 import os
+import socket
 import stat
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -80,29 +81,37 @@ class ConsentTest(unittest.TestCase):
         return httpx.Response(200, request=httpx.Request("POST", url), json=self.detail)
 
     def test_real_library_with_synthetic_loopback_and_token_exchange(self):
-        # Drive the real authorization URL, state/PKCE and OAuth token parser
-        # with an in-memory redirect server and fake Google transport.
+        # Use a real ephemeral loopback listener with no Google network calls.
         terminal = io.StringIO()
+        sockets = []
 
-        def server(host, port, application, **kwargs):
-            self.assertEqual((host, port), ("127.0.0.1", 8769))
-
-            def redirect():
-                link = urlsplit(terminal.getvalue().splitlines()[-1])
-                self.assertEqual(link.hostname, "accounts.google.com")
-                fields = parse_qs(link.query)
-                self.assertEqual(set(fields["scope"][0].split()), EXPECTED)
-                self.assertEqual(fields["access_type"], ["offline"])
-                self.assertEqual(fields["prompt"], ["consent"])
-                self.assertEqual(fields["include_granted_scopes"], ["false"])
-                self.assertEqual(fields["code_challenge_method"], ["S256"])
-                self.assertEqual(fields["login_hint"], [self.account])
-                self.assertEqual(fields["redirect_uri"], ["http://127.0.0.1:8769/"])
-                application.last_request_uri = (
-                    fields["redirect_uri"][0] + "?code=fake&state=" + fields["state"][0]
-                )
-
-            return Mock(server_port=port, handle_request=redirect)
+        def browse(message, **kwargs):
+            terminal.write(message)
+            link = urlsplit(message.splitlines()[-1])
+            self.assertEqual(link.hostname, "accounts.google.com")
+            fields = parse_qs(link.query)
+            self.assertEqual(set(fields["scope"][0].split()), EXPECTED)
+            self.assertEqual(fields["access_type"], ["offline"])
+            self.assertEqual(fields["prompt"], ["consent"])
+            self.assertEqual(fields["include_granted_scopes"], ["false"])
+            self.assertEqual(fields["code_challenge_method"], ["S256"])
+            self.assertEqual(fields["login_hint"], [self.account])
+            redirect = urlsplit(fields["redirect_uri"][0])
+            self.assertEqual(redirect.hostname, "127.0.0.1")
+            self.assertEqual(redirect.scheme, "http")
+            self.assertGreater(redirect.port, 1023)
+            # A speculative connection, unrelated request, then the true callback.
+            for state in (None, "wrong", fields["state"][0]):
+                sock = socket.create_connection(("127.0.0.1", redirect.port), timeout=5)
+                self.addCleanup(sock.close)
+                sockets.append(sock)
+                if state:
+                    sock.sendall(
+                        (
+                            f"GET /?code=fake&state={state} HTTP/1.0\r\n"
+                            f"Host: {redirect.netloc}\r\n\r\n"
+                        ).encode()
+                    )
 
         def exchange(request, **kwargs):
             self.assertEqual(request.url, GOOGLE_TOKEN_ENDPOINT)
@@ -124,11 +133,14 @@ class ConsentTest(unittest.TestCase):
         directory, client, sub = consent.prepare(self.base, self.account)
         with (
             redirect_stdout(terminal),
-            patch("wsgiref.simple_server.make_server", side_effect=server),
+            patch("builtins.print", side_effect=browse),
             patch("requests.adapters.HTTPAdapter.send", side_effect=exchange),
             patch("httpx.post", side_effect=self.tokeninfo),
         ):
-            consent.authorize(directory, client, self.account, sub)
+            consent.authorize(directory, client, self.account, sub, port=0)
+        self.assertEqual(sockets[0].recv(1), b"")
+        self.assertIn(b"400", sockets[1].recv(128))
+        self.assertIn(b"200", sockets[2].recv(128))
         self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o600)
         data = json.loads(self.output.read_bytes())
         self.assertNotIn("never-copy", self.output.read_text())
@@ -214,6 +226,19 @@ class ConsentTest(unittest.TestCase):
                 )
         self.assertFalse(self.output.exists())
 
+    def test_invalid_port_rejected_before_consent(self):
+        for port in ("0", "1023", "65536"):
+            with (
+                self.subTest(port=port),
+                patch("sys.argv", ["consent", "--authorize", "--port", port]),
+                patch.object(consent, "prepare") as prepare,
+                redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as result,
+            ):
+                consent.main()
+            self.assertEqual(result.exception.code, 2)
+            prepare.assert_not_called()
+
     def test_offline_default_and_sanitized_failure(self):
         self.addCleanup(logging.disable, logging.root.manager.disable)
         self.addCleanup(os.umask, os.umask(0o077))
@@ -230,10 +255,11 @@ class ConsentTest(unittest.TestCase):
         ):
             consent.main()
             run.assert_not_called()
-            args.append("--authorize")
+            args.extend(["--authorize", "--port", "18769"])
             with self.assertRaises(SystemExit) as stop:
                 consent.main()
             run.assert_called_once()
+            self.assertEqual(run.call_args.args[-1], 18769)
             self.assertNotIn("private-code", str(stop.exception) + terminal.getvalue())
         self.assertFalse(self.output.exists())
         with self.assertRaises(consent.ConsentError):

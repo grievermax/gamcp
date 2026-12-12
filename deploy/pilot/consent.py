@@ -1,13 +1,17 @@
 """Local, operator-only OAuth enrollment for the single-membership pilot."""
 
 import argparse
+import hmac
 import json
 import logging
 import os
 import stat
 import sys
 import tempfile
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from time import monotonic
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -127,22 +131,69 @@ def save(directory, profile):
             pending.unlink()
 
 
-def authorize(directory, client, account, subject):
+def receive_callback(flow, account, port):
+    """Ignore idle browser preconnections and unrelated requests within one deadline."""
+    callback = None
+
+    class Callback(BaseHTTPRequestHandler):
+        timeout = 2
+
+        def log_message(self, *args):
+            pass  # Never log callback paths or authorization codes.
+
+        def do_GET(self):
+            nonlocal callback
+            path = urlsplit(self.path)
+            params = parse_qs(path.query)
+            if (
+                self.headers.get("Host") != address
+                or path.path != "/"
+                or path.netloc
+                or path.scheme
+                or len(params.get("state", [])) != 1
+                or not hmac.compare_digest(params["state"][0].encode(), state.encode())
+                or not ("code" in params or "error" in params)
+            ):
+                self.send_error(400)
+                return
+            # OAuthlib requires HTTPS when parsing this local redirect. As in
+            # InstalledAppFlow.run_local_server, only the parsed URL uses HTTPS.
+            callback = "https://" + address + "/?" + path.query
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            self.wfile.write(
+                b"Google responded. Check the private terminal for verification."
+            )
+
+    with HTTPServer(("127.0.0.1", port), Callback) as server:
+        address = f"127.0.0.1:{server.server_port}"
+        flow.redirect_uri = f"http://{address}/"
+        link, state = flow.authorization_url(
+            access_type="offline",
+            prompt="consent",
+            login_hint=account,
+            include_granted_scopes="false",
+        )
+        print("Open this link in your private browser only:\n" + link, flush=True)
+        deadline = monotonic() + 300
+        while callback is None:
+            server.timeout = deadline - monotonic()
+            if server.timeout <= 0:
+                raise ConsentError("Timed out waiting for the Google callback.")
+            server.handle_request()
+    return callback
+
+
+def authorize(directory, client, account, subject, port=8769):
     flow = InstalledAppFlow.from_client_config(
         {"installed": client}, scopes=sorted(SCOPES), autogenerate_code_verifier=True
     )
-    credentials = flow.run_local_server(
-        host="127.0.0.1",
-        port=8769,
-        open_browser=False,
-        timeout_seconds=300,
-        authorization_prompt_message="Open this link in your private browser only:\n{url}",
-        success_message="Google responded. Check your private terminal for verification.",
-        access_type="offline",
-        prompt="consent",
-        login_hint=account,
-        include_granted_scopes="false",
-    )
+    callback = receive_callback(flow, account, port)
+    flow.fetch_token(authorization_response=callback, timeout=30)
+    credentials = flow.credentials
     try:
         profile = make_profile(credentials, client, account, subject)
     except httpx.HTTPError:
@@ -159,7 +210,15 @@ def main():
         action="store_true",
         help="Start interactive Google consent. Default is offline validation only.",
     )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8769,
+        help="Loopback callback port matching both ends of the SSH forward.",
+    )
     args = parser.parse_args()
+    if not 1024 <= args.port <= 65535:
+        parser.error("Choose a port between 1024 and 65535.")
     os.umask(0o077)
     # OAuth library logs and exception strings can contain callback URLs or tokens.
     logging.disable(logging.CRITICAL)
@@ -173,7 +232,7 @@ def main():
             return
         if not sys.stdin.isatty() or not sys.stdout.isatty():
             raise ConsentError("Run consent in a private interactive terminal.")
-        authorize(directory, client, account, subject)
+        authorize(directory, client, account, subject, args.port)
         print("Verified and saved oauth2.txt locally. Import is a separate step.")
     except ConsentError as exc:
         raise SystemExit(str(exc)) from None
