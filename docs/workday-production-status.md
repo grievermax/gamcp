@@ -1,6 +1,6 @@
 # GAMCP and Workday production readiness
 
-Updated 12 December 2026 UTC. Both Google profiles are installed. Read-only checks passed for all four proposed accounts and all four target groups. The first account-only request was submitted for owner review at 04:20 UTC. See the timestamped status below. The previous single-membership pilot is retired.
+Updated 12 December 2026 UTC. Both Google profiles are installed. Read-only checks passed for all four proposed accounts and all four target groups. The broker accepted the owner’s first account-only approval at 04:23 UTC. Execution was still waiting at the last check. See the timestamped status below. The previous single-membership pilot is retired.
 
 ## Current production test
 
@@ -18,7 +18,9 @@ Updated 12 December 2026 UTC. Both Google profiles are installed. Read-only chec
 
 - At 04:20 UTC on 12 December the production tenant and user lookup passed again. Directory and alias checks were clear. The private draft matched its recorded digest. The proposal contains one root OU creation with a required password change at first login. It has no memberships or dependencies. The exact canonical submission is stored under the private operator directory in `onboarding-submissions/<request UUID>.json` with mode 0600.
 - The production broker recorded one `submitted` event at 04:20:35 UTC. Producer readback and a read-only broker database check matched the private manifest SHA-256 and native UUID. At 04:20:48 UTC revision 1 was pending with no selection, execution `not_started`, zero broker attempts and zero local reservations or attempts. The native validity window ends at 04:50:22 UTC on 12 December. Check current state by the original request ID before any further action.
-- San reviews the single account in production Workday. If approved, verify the decision, exact selection, audit and remaining validity, then obtain separate permission for one execution. Follow the controlled execution procedure below. On rejection stop. On expiry recheck the directory and obtain permission for a fresh request. Never extend or replay an old artifact. No other person is covered by this approval.
+- At 04:23:03.451241 UTC the broker accepted the enrolled Workday owner's approval. The corresponding audit event was recorded at 04:23:03.451312 UTC. Producer readback and an independent read-only broker database query matched the original private submission digest, revision and single selected native UUID. The reconstructed decision fingerprint matched the stored decision, which linked to one BFF attestation by principal and idempotency key. The audit contained one producer submission followed by one approval from the enrolled owner. The broker verifies the signed attestation on receipt and does not retain the raw token for independent verification.
+- At 04:23:59 UTC this was the only approved request waiting. The item was `not_started`. There were zero broker attempts, local reservations, local attempts or password pickup records. No executor service or timer was present in either systemd scope.
+- Obtain separate permission for one production execution. Recheck the approved request, remaining validity, sole eligible item, address availability and journal immediately beforehand. Follow the controlled execution procedure below. On expiry recheck the directory and obtain permission for a fresh request. Never extend or replay an old artifact. No other person or group change is covered by this approval.
 
 ### Pickup key recovery
 
