@@ -268,6 +268,41 @@ class WorkdayTest(unittest.TestCase):
                 200,
             )
 
+    def test_signed_rejection_is_final_audited_and_never_claimable(self):
+        rejection = {**self.decision, "decision": "rejected", "selected_item_ids": []}
+        self.assertEqual(self.decide(rejection, sub="wrong").status_code, 403)
+        self.assertEqual(
+            self.decide({**self.decision, "decision": "rejected"}).status_code, 422
+        )
+        jti = str(uuid4())
+        for _ in range(2):
+            self.assertEqual(self.decide(rejection, jti=jti).status_code, 200)
+        self.assertEqual(
+            self.decide({**self.decision, "idempotency_key": str(uuid4())}).status_code,
+            409,
+        )
+        self.assertIsNone(self.claim())
+        row = self.detail()
+        self.assertEqual(row["manifest_sha256"], self.state["manifest_sha256"])
+        self.assertEqual(row["decision"]["status"], "rejected")
+        self.assertEqual(row["decision"]["by"]["id"], self.config["owner_subject"])
+        self.assertEqual(row["decision"]["selected_item_ids"], [])
+        self.assertEqual(row["execution_status"], "not_started")
+        self.assertEqual(
+            [event["type"] for event in row["events"]], ["submitted", "rejected"]
+        )
+        self.assertEqual(row["events"][-1]["actor"], self.config["owner_subject"])
+        with store.transaction(self.config["database"]) as db:
+            linked = db.execute(
+                "SELECT a.jti FROM attestations a JOIN decisions d USING(principal,key) WHERE d.request_id=?",
+                (row["id"],),
+            ).fetchall()
+            self.assertEqual([item["jti"] for item in linked], [jti])
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM attempts").fetchone()[0], 0
+            )
+        self.assertEqual(self.api.calls, [])
+
     def test_pilot_pins_single_membership_before_start(self):
         from deploy.pilot import membership
 
