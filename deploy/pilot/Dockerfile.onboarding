@@ -1,0 +1,4 @@
+FROM gamcp-membership-pilot:local
+COPY membership.py import_profile.py onboarding.py /app/deploy/pilot/
+ENTRYPOINT ["/app/.venv/bin/python", "-m", "deploy.pilot.onboarding"]
+CMD ["inspect"]

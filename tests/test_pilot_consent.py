@@ -372,6 +372,49 @@ class ConsentTest(unittest.TestCase):
                 )
             api.assert_not_called()
 
+    def test_user_consent_is_separate_and_never_adds_membership_scope(self):
+        directory = self.base / "gamcp-production/user-consent"
+        directory.mkdir(mode=0o700)
+        path = directory / "client_secrets.json"
+        path.write_bytes((self.destination / "client_secrets.json").read_bytes())
+        path.chmod(0o600)
+        with self.assertRaises(ValueError):
+            consent.prepare(self.base, self.account, user_creation=True)
+        client = {**self.client, "client_id": "user.apps.googleusercontent.com"}
+        path.write_text(json.dumps({"installed": client}))
+        self.assertEqual(
+            consent.prepare(self.base, self.account, user_creation=True)[0], directory
+        )
+        scopes = {
+            "https://www.googleapis.com/auth/admin.directory.user",
+            "https://www.googleapis.com/auth/admin.directory.customer.readonly",
+        }
+        credentials = self.credentials(
+            client_id=client["client_id"], granted_scopes=scopes, scopes=scopes
+        )
+        with (
+            patch.dict(
+                self.detail, {"scope": " ".join(scopes), "aud": client["client_id"]}
+            ),
+            patch("httpx.post", side_effect=self.tokeninfo),
+        ):
+            profile = consent.make_profile(
+                credentials, client, self.account, self.subject, user_creation=True
+            )
+            self.assertEqual(set(profile["scopes"]), scopes)
+            with self.assertRaises(consent.ConsentError):
+                consent.make_profile(credentials, client, self.account, self.subject)
+            with self.assertRaises(ValueError):
+                consent.validate(profile, self.account, client)
+            with self.assertRaises(ValueError):
+                consent.validate(
+                    {**profile, "scopes": list(scopes | EXPECTED)},
+                    self.account,
+                    client,
+                    user_creation=True,
+                )
+        self.assertEqual(consent.SCOPES, EXPECTED)
+
     def test_invalid_port_rejected_before_consent(self):
         for port in ("0", "1023", "65536"):
             with (

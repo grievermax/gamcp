@@ -303,6 +303,172 @@ class WorkdayTest(unittest.TestCase):
             )
         self.assertEqual(self.api.calls, [])
 
+    def onboarding_case(self, group_count=3, role="MEMBER", partial=False):
+        email = "fixture@darulghufran.org"
+        user = self.user.model_copy(deep=True, update={"proposal_id": uuid4()})
+        user.change.values["primaryEmail"] = email
+        items = [Artifact(approval_json=user.signed_bytes().decode())]
+        ids = [str(user.proposal_id)]
+        for index in range(group_count):
+            member = self.member.model_copy(deep=True, update={"proposal_id": uuid4()})
+            member.change.parent = f"GROUP_{index}"
+            member.change.values = {"email": email, "role": role}
+            items.append(
+                Artifact(
+                    approval_json=member.signed_bytes().decode(), depends_on=ids[:1]
+                )
+            )
+            ids.append(str(member.proposal_id))
+        sub = Submission(id=uuid4(), reason="Synthetic onboarding", items=items)
+        row = self.submit(sub.model_dump(mode="json")).json()["request"]
+        decision = {
+            **self.decision,
+            "id": row["id"],
+            "manifest_sha256": row["manifest_sha256"],
+            "selected_item_ids": ids[:1] if partial else ids,
+        }
+        self.assertEqual(self.decide(decision).status_code, 200)
+        return sub.id, row["manifest_sha256"], ids, email
+
+    def test_manual_onboarding_full_request(self):
+        from types import SimpleNamespace
+
+        from deploy.pilot import onboarding
+
+        rid, digest, ids, email = self.onboarding_case()
+        members = Google()
+
+        class Users(Google):
+            def request(self, method, path, **kwargs):
+                if method == "GET" and "/users/" in path:
+                    if not self.calls:
+                        raise GoogleRejected(
+                            "Google Admin SDK rejected the request with HTTP 404"
+                        )
+                    return {
+                        "primaryEmail": email,
+                        "id": "USER_1",
+                        "archived": False,
+                        "isAdmin": False,
+                        "isDelegatedAdmin": False,
+                        "suspended": False,
+                    }
+                return super().request(method, path, **kwargs)
+
+        users = Users()
+        for index, pid in enumerate(ids):
+            args = SimpleNamespace(
+                operation="preflight",
+                email=email,
+                request_id=rid,
+                digest=digest,
+                proposal_id=pid,
+                user_id="USER_1" if index else None,
+                group_id=f"GROUP_{index - 1}" if index else None,
+            )
+            with patch.object(self.client, "post", side_effect=AssertionError):
+                self.assertEqual(
+                    onboarding.run_one(
+                        args, self.client, self.config, users, members, self.ledger
+                    )["status"],
+                    "read_only_checks_passed",
+                )
+            args.operation = "execute-one"
+            result = onboarding.run_one(
+                args, self.client, self.config, users, members, self.ledger
+            )
+            self.assertEqual(result["status"], "succeeded")
+            self.assertEqual(len(users.calls), 1)
+            self.assertEqual(len(members.calls), index)
+        self.assertTrue(users.calls[0][2]["changePasswordAtNextLogin"])
+        self.assertNotIn(
+            users.calls[0][2]["password"].encode(), self.ledger.read_bytes()
+        )
+        self.assertEqual(
+            members.calls,
+            [
+                (
+                    "POST",
+                    f"directory/v1/groups/GROUP_{i}/members",
+                    {"email": email, "role": "MEMBER"},
+                )
+                for i in range(3)
+            ],
+        )
+        self.assertIsNone(self.claim())
+
+    def test_manual_onboarding_account_only_and_pins(self):
+        from deploy.pilot import onboarding
+
+        rid, digest, ids, email = self.onboarding_case(group_count=0)
+        claim = self.claim()
+        pins = [rid, digest, ids[0], email]
+        for i, value in enumerate(
+            [uuid4(), "0" * 64, uuid4(), "other@darulghufran.org"]
+        ):
+            wrong = pins.copy()
+            wrong[i] = value
+            with self.assertRaises(ValueError):
+                onboarding.check_batch(claim, self.config, *wrong)
+        self.assertEqual(
+            onboarding.check_batch(claim, self.config, *pins).resource, "user"
+        )
+        self.assertEqual(self.api.calls, [])
+
+    def test_manual_onboarding_refuses_elevated_role(self):
+        from deploy.pilot import onboarding
+
+        rid, digest, ids, email = self.onboarding_case(role="OWNER")
+        with self.assertRaises(ValueError):
+            onboarding.check_batch(
+                self.claim(), self.config, rid, digest, ids[0], email
+            )
+        self.assertEqual(self.api.calls, [])
+
+    def test_manual_onboarding_refuses_partial_selection(self):
+        from deploy.pilot import onboarding
+
+        rid, digest, ids, email = self.onboarding_case(partial=True)
+        with self.assertRaises(ValueError):
+            onboarding.check_batch(
+                self.claim(), self.config, rid, digest, ids[0], email
+            )
+        self.assertEqual(self.api.calls, [])
+
+    def test_manual_onboarding_rejects_unsafe_lookup(self):
+        from deploy.pilot import onboarding
+
+        email = "fixture@darulghufran.org"
+        for current in [
+            {"id": "other"},
+            {"id": "USER_1", "primaryEmail": email, "isAdmin": True},
+            {},
+        ]:
+            for user_id in (None, "USER_1"):
+                with (
+                    patch.object(
+                        self.api,
+                        "request",
+                        side_effect=[{"customerDomain": "darulghufran.org"}, current],
+                    ),
+                    self.assertRaises(ValueError),
+                ):
+                    onboarding.check_user(self.api, email, user_id)
+        with (
+            patch.object(
+                self.api,
+                "request",
+                side_effect=[
+                    {"customerDomain": "darulghufran.org"},
+                    GoogleRejected(
+                        "Google Admin SDK rejected the request with HTTP 403"
+                    ),
+                ],
+            ),
+            self.assertRaises(GoogleRejected),
+        ):
+            onboarding.check_user(self.api, email)
+
     def test_pilot_pins_single_membership_before_start(self):
         from deploy.pilot import membership
 

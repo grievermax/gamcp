@@ -1,0 +1,39 @@
+name: gamcp-manual-onboarding
+services:
+  runner:
+    profiles: [manual]
+    image: gamcp-onboarding:local
+    build:
+      context: .
+      dockerfile: Dockerfile.onboarding
+    user: "48063:48063"
+    read_only: true
+    restart: "no"
+    logging: {driver: none}
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - trust:/etc/gamcp-admin:ro
+      - journal:/var/lib/gamcp-admin
+      - key:/etc/gamcp-pickup:ro
+      - members:/profiles/members:ro
+      - users:/profiles/users:ro
+  custody:
+    profiles: [manual]
+    image: gamcp-onboarding:local
+    user: "48063:48063"
+    read_only: true
+    network_mode: none
+    restart: "no"
+    logging: {driver: none}
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - journal:/var/lib/gamcp-admin
+      - key:/etc/gamcp-pickup:ro
+volumes:
+  trust: {external: true, name: gamcp-executor-trust}
+  journal: {external: true, name: gamcp-executor-state}
+  members: {external: true, name: gamcp-executor-oauth}
+  users: {external: true, name: gamcp-users-oauth}
+  key: {external: true, name: gamcp-onboarding-key}

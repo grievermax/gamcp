@@ -20,7 +20,7 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 from gamcp.google_api import GOOGLE_TOKEN_ENDPOINT, REPORT_SCOPES, AdminAPI
 from gamcp.hub.protocol import TENANT
 
-from .import_profile import check_client, desktop_client, validate
+from .import_profile import USER_SCOPES, check_client, desktop_client, validate
 from .membership import SCOPES
 
 
@@ -28,8 +28,9 @@ class ConsentError(Exception):
     """Only fixed, non-sensitive messages may reach the terminal."""
 
 
-def prepare(base, account):
-    directory = base / "gamcp-production/membership-consent"
+def prepare(base, account, *, user_creation=False):
+    membership = base / "gamcp-production/membership-consent"
+    directory = base / "gamcp-production/user-consent" if user_creation else membership
     info = directory.lstat()
     if (
         not stat.S_ISDIR(info.st_mode)
@@ -39,7 +40,7 @@ def prepare(base, account):
     ):
         raise ConsentError("Use a private consent directory with no existing profile.")
     readers = [base / "gam7-ghufran", base / "gam7-ghufran-reports"]
-    check_client(directory, readers)
+    check_client(directory, readers + ([membership] if user_creation else []))
     client = desktop_client(directory)
     # The existing directory profile supplies the enrolled email-to-subject mapping.
     # Never send its tokens to Google or copy its credentials to the new profile.
@@ -59,7 +60,9 @@ def prepare(base, account):
     return directory, client, identity["sub"]
 
 
-def audit_match(reports, start, end, client_id, tenant_id, account, subject):
+def audit_match(
+    reports, start, end, client_id, tenant_id, account, subject, *, scopes=SCOPES
+):
     """Require one unambiguous grant across all actors for this dedicated client."""
     query = {
         "startTime": start.isoformat().replace("+00:00", "Z"),
@@ -88,7 +91,7 @@ def audit_match(reports, start, end, client_id, tenant_id, account, subject):
                     or item["id"].get("customerId") != tenant_id
                     or item["actor"].get("email") != account
                     or item["actor"].get("profileId") != subject
-                    or set(params.get("scope", {}).get("multiValue", [])) != SCOPES
+                    or set(params.get("scope", {}).get("multiValue", [])) != scopes
                 ):
                     raise ConsentError(
                         "Conflicting or ambiguous Google authorization history."
@@ -100,7 +103,7 @@ def audit_match(reports, start, end, client_id, tenant_id, account, subject):
     raise ConsentError("Could not verify the complete Google authorization window.")
 
 
-def verify_audit(credentials, account, subject, window):
+def verify_audit(credentials, account, subject, window, *, scopes=SCOPES):
     # The new token only makes a tenant GET. The separate Reports reader sees
     # no pilot token material. An audit event correlates a grant, not a token ID.
     response = httpx.get(
@@ -121,7 +124,13 @@ def verify_audit(credentials, account, subject, window):
     deadline = monotonic() + 300
     while True:
         if audit_match(
-            reports, *window, credentials.client_id, tenant["id"], account, subject
+            reports,
+            *window,
+            credentials.client_id,
+            tenant["id"],
+            account,
+            subject,
+            scopes=scopes,
         ):
             print(
                 "Administrator verified by matching the tenant and Google authorization event."
@@ -134,11 +143,14 @@ def verify_audit(credentials, account, subject, window):
         sleep(10)
 
 
-def make_profile(credentials, client, account, subject, *, audit_window=None):
+def make_profile(
+    credentials, client, account, subject, *, audit_window=None, user_creation=False
+):
+    scopes = USER_SCOPES if user_creation else SCOPES
     granted = credentials.granted_scopes
     if isinstance(granted, str):
         granted = granted.split()
-    if set(granted or ()) != SCOPES:
+    if set(granted or ()) != scopes:
         raise ConsentError("Google did not confirm exactly the two pilot scopes.")
     if (
         not credentials.refresh_token
@@ -165,7 +177,7 @@ def make_profile(credentials, client, account, subject, *, audit_window=None):
     if (
         detail.get("aud") != client["client_id"]
         or detail.get("azp", client["client_id"]) != client["client_id"]
-        or set(detail.get("scope", "").split()) != SCOPES
+        or set(detail.get("scope", "").split()) != scopes
     ):
         raise ConsentError(
             "Google token metadata differs from the approved client or scopes."
@@ -184,7 +196,7 @@ def make_profile(credentials, client, account, subject, *, audit_window=None):
             raise ConsentError(
                 "Google omitted the administrator subject. No profile saved."
             )
-        verify_audit(credentials, account, subject, audit_window)
+        verify_audit(credentials, account, subject, audit_window, scopes=scopes)
 
     # GAM's account metadata comes from the matched local mapping. No ID token
     # is requested, synthesized or copied from another OAuth client.
@@ -195,11 +207,11 @@ def make_profile(credentials, client, account, subject, *, audit_window=None):
         "token": credentials.token,
         "token_uri": GOOGLE_TOKEN_ENDPOINT,
         "token_expiry": credentials.expiry.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "scopes": sorted(SCOPES),
+        "scopes": sorted(scopes),
         "id_token": None,
         "decoded_id_token": {"email": account, "sub": subject},
     }
-    validate(profile, account, client)
+    validate(profile, account, client, user_creation=user_creation)
     return profile
 
 
@@ -273,10 +285,18 @@ def receive_callback(flow, account, port):
 
 
 def authorize(
-    directory, client, account, subject, port=8769, *, verify_via_audit=False
+    directory,
+    client,
+    account,
+    subject,
+    port=8769,
+    *,
+    verify_via_audit=False,
+    user_creation=False,
 ):
+    scopes = USER_SCOPES if user_creation else SCOPES
     flow = InstalledAppFlow.from_client_config(
-        {"installed": client}, scopes=sorted(SCOPES), autogenerate_code_verifier=True
+        {"installed": client}, scopes=sorted(scopes), autogenerate_code_verifier=True
     )
     started = datetime.now(timezone.utc)
     callback = receive_callback(flow, account, port)
@@ -291,7 +311,12 @@ def authorize(
                 datetime.now(timezone.utc) + timedelta(seconds=5),
             )
         profile = make_profile(
-            credentials, client, account, subject, audit_window=window
+            credentials,
+            client,
+            account,
+            subject,
+            audit_window=window,
+            user_creation=user_creation,
         )
     except httpx.HTTPError:
         raise ConsentError(
@@ -318,7 +343,13 @@ def main():
         action="store_true",
         help="If Google omits the token subject, allow tenant and fresh grant correlation via the separate Reports reader.",
     )
+    parser.add_argument(
+        "--user-creation",
+        action="store_true",
+        help="Use the separate user-only desktop client and profile.",
+    )
     args = parser.parse_args()
+    scopes = USER_SCOPES if args.user_creation else SCOPES
     if not 1024 <= args.port <= 65535:
         parser.error("Choose a port between 1024 and 65535.")
     os.umask(0o077)
@@ -326,9 +357,11 @@ def main():
     logging.disable(logging.CRITICAL)
     try:
         account = os.environ.get("PILOT_ACCOUNT", "")
-        directory, client, subject = prepare(Path.home() / ".config", account)
+        directory, client, subject = prepare(
+            Path.home() / ".config", account, user_creation=args.user_creation
+        )
         print("Dedicated client and enrolled administrator match. Requested scopes:")
-        print(*sorted(SCOPES), sep="\n")
+        print(*sorted(scopes), sep="\n")
         if not args.authorize:
             print("Offline check only. No Google connection or profile created.")
             return
@@ -341,6 +374,7 @@ def main():
             subject,
             args.port,
             verify_via_audit=args.verify_via_audit,
+            user_creation=args.user_creation,
         )
         print("Verified and saved oauth2.txt locally. Import is a separate step.")
     except ConsentError as exc:

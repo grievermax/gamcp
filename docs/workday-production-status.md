@@ -1,17 +1,99 @@
 # GAMCP and Workday production readiness
 
-Updated 12 December 2026 UTC. **The executor administrator is confirmed. The pilot member and permission for import and read-only preflight remain open.** A production approval expired without execution. The proposed member gained super administrator status after the decision. The dedicated profile is saved on Marcomm Station. It has not been imported or used by the executor. Keep all executor scheduling off.
+Updated 12 December 2026 UTC. Production onboarding is staged. The previous single-membership pilot is retired.
 
-This repository is public. Keep personal identifiers, live request links, OAuth files, tokens, private keys and private group membership details in the operator environment.
+## Current production test
 
-## Current decision
+**Hold production writes.** The original two-person group test is superseded. Keep scheduling and general polling off. The original administrator remains selected. The private draft `~/.config/gamcp-production/onboarding-review.json` on Marcomm Station is owner-only (0600), untimed and unsubmitted. Keep employee names, reporting dates, addresses and group IDs out of this public repository.
 
-- San reconfirmed the original administrator associated with the saved dedicated OAuth profile. The proposed group member is a different account. A fresh offline check verified the administrator mapping, dedicated client, exact two scopes, refresh material and file mode 0600. Keep this profile. No new consent or credential change is needed at this stage.
-- A fresh directory read confirmed that the proposed member still has super administrator privileges and is outside the two-person group, directly and indirectly. Prefer an existing non-administrator test user. San may instead explicitly retain the original proposed member after reviewing the change in privileges. The proposed role remains `MEMBER` with default delivery. Check group mail and resource access before submission.
-- Obtain authorization to import the existing profile offline and run a one-time read-only preflight for the confirmed target. The preflight starts a temporary process for tenant and membership reads. It makes no claim and performs no directory write. Leave scheduling and polling off.
-- After those checks, use a fresh 30-minute proposal and a new personal Workday decision. Require separate explicit authorization for the single execution. Never replay the expired approval.
+### Verified scope and open decisions
 
-## Evidence
+- A read-only search found no matching accounts among 76 current directory users or seven recently deleted records. The four proposed primary addresses were absent from the checked user and group addresses and aliases. Recheck immediately before submission. The proposed root OU matches current accounts. No sign-in or account creation date follows automatically from a reporting date.
+- Four requested addresses resolve to four groups. One address is an alias. Use the stable parent IDs and include the canonical addresses and aliases in the private review. One team group is a child of a division group which is itself a member of both broad distribution groups. A current direct team member who lacked direct broad memberships tested positive in both [nested membership checks](https://developers.google.com/workspace/admin/directory/reference/rest/v1/members/hasMember). Membership does not establish delivery or posting rules. The team also confers division membership.
+- The source requests four accounts and nine group inclusions. Recommend five direct additions and verification of four inherited inclusions. If direct membership is required in all nine cases, add the broad groups first and the nested team last. No groups are requested for one account. Do not remove any membership. Use ordinary MEMBER and default delivery.
+- Confirm primary emails, name splits, root OU, activation dates, inherited versus direct access, and a named password custodian and verified handoff method. Recommend the account without groups first, immediately before handoff. Do not create a live request until the owner and operator can complete the 30-minute review and execution window.
+- Grant, offline imports, read-only preflight, Workday approval and actual execution have separate effects. Obtain express authorization for the applicable steps. The existing membership consent does not authorize user creation. No changes to the Workday Sites are required.
+
+### Staged deployment
+
+On 12 December the manual [onboarding project](../deploy/pilot/onboarding.yaml) was built on Marcomm Station. Local image `gamcp-onboarding:local` has ID `sha256:17e07ef3a2aa99f1d3b2354f3c5e3c990af71561ebfd16211b3607ea5225badd`. It uses the previous pilot image and non-login UID/GID 48063, pinned broker trust and the same persistent UUID ledger. Each command is manual. Both services have container logging disabled. Custody runs without networking or OAuth mounts. The runner is restricted to one exact item of a fully approved single-person request containing one root-OU creation and zero to three distinct dependent ordinary memberships. It checks the receipt, request ID, digest, native item ID, address, operation and applicable group ID. It exposes no polling command.
+
+The separate `gamcp-users-oauth` and `gamcp-onboarding-key` volumes were initialized offline. Key permissions and encryption round trip passed. Never rerun [initialization](../deploy/pilot/prepare_custody.py) on populated volumes. Protect and back up the key separately from the journal before live use. Losing it requires normal password reset for pending pickups. Docker administrators remain within the trust boundary. Both OAuth volumes were empty at staging. No executor was activated. The saved membership profile remains in the private host consent directory. User consent and installation are pending.
+
+All 33 isolated tests passed. Coverage includes the full four-item synthetic request, distinct OAuth scopes, account-only operation, wrong targets, elevated roles, partial decisions, duplicate execution, uncertain outcomes, one-time pickup and handoff reporting. The built image loaded a synthetic user profile as the dedicated identity in temporary storage and refused replacement. No test establishes live user insert or group insert success.
+
+### Authorization and preflight
+
+Use a **different** Google Desktop client for the user profile. Save the JSON as `~/.config/gamcp-production/user-consent/client_secrets.json` (0600). Use the same administrator. The new client requests [admin.directory.user](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/insert) and customer read only. The Google user scope also permits other user changes, including deletions, even though this runner has no such operation. The original membership profile and its two scopes remain unchanged.
+
+In a private terminal use one loopback forward to port 18769 as described below. Run the offline check first.
+
+```sh
+cd "$HOME/projects/gam-mcp"
+umask 077
+read -r -p 'Approved administrator primary address: ' PILOT_ACCOUNT
+export PILOT_ACCOUNT
+uv run --locked python -m deploy.pilot.consent --user-creation
+```
+
+Only after permission for the new grant, use the following interactive command. The optional audit verification is described below. It requires a fresh event on the user client. The default without the flag requires a direct subject.
+
+```sh
+uv run --locked python -m deploy.pilot.consent --user-creation --authorize --verify-via-audit --port 18769
+```
+
+After authorization for offline installation, verify the pinned image and install each profile once. Skip any already installed profile after verifying its identity and scope set. The importer refuses replacement.
+
+```sh
+IMAGE=sha256:17e07ef3a2aa99f1d3b2354f3c5e3c990af71561ebfd16211b3607ea5225badd
+test "$(docker image inspect gamcp-onboarding:local --format '{{.Id}}')" = "$IMAGE" || exit 1
+install_onboarding_profile() {
+  docker run --rm --network none --read-only --user 0:0 \
+    --security-opt no-new-privileges -e PILOT_ACCOUNT \
+    -v "$HOME/.config/gamcp-production/$1:/consent:ro" -v "$2:/oauth" \
+    --entrypoint /app/.venv/bin/python "$IMAGE" -m deploy.pilot.import_profile "$3"
+}
+install_onboarding_profile membership-consent gamcp-executor-oauth install
+install_onboarding_profile user-consent gamcp-users-oauth install-user
+```
+
+After explicit permission for read-only preflight, use the confirmed private email. The new-account check expects a verified tenant and a Google user lookup returning 404. Independently rule out group aliases, deleted accounts and pending provisioning.
+
+```sh
+onboarding_command() { docker compose -f deploy/pilot/onboarding.yaml run --rm "$@"; }
+onboarding_command runner preflight "${EMAIL:?}"
+```
+
+### Controlled execution and handoff
+
+1. Use `prepare_directory_change` separately for each confirmed change. Submit one person per `submit_directory_approval` with user creation first. Pass the exact native strings including the final newline. Every membership must have just that creation UUID in `depends_on`. Do not put a password in the manifest. Record the submission UUID, manifest SHA-256 and native UUIDs privately.
+2. San reviews the entire request in production Workday. Check `get_directory_approval` for the exact signed decision, hash, owner, selection, remaining time and execution status. Ensure this is the only eligible request. A mismatch can reserve another item until its claim expires. Do not claim as a diagnostic.
+3. **Only after separate execution authorization**, run once for the approved creation. Verify the result in Workday and read the Google account back. Check the primary address, name, OU, stable ID, no administrative privileges and forced password change. Wait for [Google propagation](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/insert). Do not repeat an uncertain write.
+
+```sh
+onboarding_command runner execute-one "${REQUEST_ID:?}" "${MANIFEST_SHA256:?}" "${CREATE_ID:?}" "${EMAIL:?}"
+```
+
+4. Skip this step for an account without memberships. For each authorized membership in reviewed order, set the stable user ID from readback and the group and native membership IDs from the approved request. Verify group identity and direct and nested membership. Stop on any mismatch or inherited access. Run only the preflight unless execution of this item is authorized. Verify each result and the final intended access independently.
+
+```sh
+onboarding_command runner preflight "${EMAIL:?}" --user-id "${USER_ID:?}" --group-id "${GROUP_ID:?}"
+onboarding_command runner execute-one "${REQUEST_ID:?}" "${MANIFEST_SHA256:?}" "${MEMBER_ID:?}" "${EMAIL:?}" --user-id "${USER_ID:?}" --group-id "${GROUP_ID:?}"
+```
+
+5. Only the designated authenticated custodian may run pickup in an unrecorded terminal, within 24 hours of reservation. The command displays the password once. Never use chat, logs, screen capture or agent tools for pickup. The report action sends pending journaled outcomes and audit events without claiming work. After pickup report the pending handoff. Confirm handoff only after actual delivery to the verified recipient, then report again. Verify the Workday audit sequence. A lost display or expired pickup requires a normal reset.
+
+```sh
+onboarding_command custody pickup "${CREATE_ID:?}"
+onboarding_command runner report
+# Pause for the actual verified handoff.
+onboarding_command custody confirm-handoff "${CREATE_ID:?}"
+onboarding_command runner report
+```
+
+6. For uncertain results follow Recovery below. After verified evidence and separate reconciliation authority, use `onboarding_command runner reconcile "$ATTEMPT_UUID" "$OUTCOME" "$EVIDENCE_ID"`. For a lost acknowledgment alone use `onboarding_command runner report`. Never repeat creation to finish an expired batch. Obtain fresh membership-only approvals for outstanding memberships after checking Google.
+
+## Historical evidence for the original pilot
 
 - Workday reported production v23, environment revision 7, source `80fa4a9e355a5cfaa20d4a05337921090b9791f7`, with authenticated list reads working. Production uses `https://gamcp-approvals.darulghufran.org`. The running production broker's enrolled owner matched Workday's verified production subject. The preview uses its own subject and separate state.
 - On Marcomm Station, the broker and producer are running image `gamcp-production:fcb07a54b136` (image ID `sha256:3cb4304c09682642e642bac18ad3779b6385ded187cfad46d2e99466c510e63d`) from commit `fcb07a54b1362340e4a4ef17d0c3cd6469895592`. These deployments predate this readiness update.
@@ -30,12 +112,12 @@ The staged pilot image is `gamcp-membership-pilot:local` with ID `sha256:8adfd37
 
 The offline setup copied only executor credentials, the enrolled subject and the derived public receipt key into root-owned executor configuration. It pinned the SHA-256 fingerprint of the public key against the operator handoff. Configuration is mode 0440. The attempted-write journal is on its own persistent volume. The pilot has no password custody key. The four external Docker volumes are `gamcp-executor-trust`, `gamcp-executor-state`, `gamcp-executor-oauth` and `gamcp-executor-backup`. The [initializer](../deploy/pilot/prepare.py) is for empty volumes only. It requires the trusted broker configuration mounted read-only at `/broker`, the four fresh volumes at `/trust`, `/state`, `/oauth` and `/backup`, and the independently verified DER SubjectPublicKeyInfo digest in `EXPECTED_SPKI_SHA256`. Never reinitialize a live ledger.
 
-The network-disabled inspection verified account identity, trust and the journal schema. The executor token and enrolled subject matched the broker. A temporary restore of the initial backup matched the empty ledger and passed SQLite integrity checks. All 27 isolated tests passed, including an idempotent signed rejection with one audit event, no claim and no subsequent approval. They included receipt verification, rejection of mismatched pilot inputs, simulated membership creation, replay, recovery and Node signature interoperability. Tests covered a reused client, a changed client, missing or excess scopes, an incorrect account, and existing or ambiguous membership. A network-disabled import into temporary filesystems installed a synthetic profile at 0440 as root with group 48063 and refused replacement. At 03:20 UTC the external OAuth volume was still empty and both system and user executor services and timers were absent and inactive.
+The network-disabled inspection verified account identity, trust and the journal schema. The executor token and enrolled subject matched the broker. A temporary restore of the initial backup matched the empty ledger and passed SQLite integrity checks. At that stage 27 isolated tests passed, including an idempotent signed rejection with one audit event, no claim and no subsequent approval. They included receipt verification, rejection of mismatched pilot inputs, simulated membership creation, replay, recovery and Node signature interoperability. Tests covered a reused client, a changed client, missing or excess scopes, an incorrect account, and existing or ambiguous membership. A network-disabled import into temporary filesystems installed a synthetic profile at 0440 as root with group 48063 and refused replacement. At 03:20 UTC the external OAuth volume was still empty and both system and user executor services and timers were absent and inactive.
 
-## Decisions and next steps
+## Historical single-membership pilot
 
 1. The personal rejection and audit check are complete. Do not resubmit that test. Keep the executor and all scheduling off.
-2. The historical draft on the host at `~/.config/gamcp-production/membership-review.json` (0600) is **on hold**. It contains the stable user ID, group email, native change fields and locally derived HTTP request. San originally confirmed one `member.create` with the group ID as parent, the user's primary email, role `MEMBER` and default delivery. Refresh the private draft and confirm current role, account ID, address, group ID, membership and delivery before using it again. User creation and password custody are outside this test.
+2. The superseded draft on the host at `~/.config/gamcp-production/membership-review.json` (0600) is **retired**. It contains the stable user ID, group email, native change fields and locally derived HTTP request. San originally confirmed one `member.create` with the group ID as parent, the user's primary email, role `MEMBER` and default delivery. Do not reuse the retired target. This older workflow does not handle user creation.
 3. The original enrollment used the existing active Workspace super administrator. No additional administrator role is indicated. The administrator's existing read tokens cannot authorize an insert. On Marcomm Station, the installed desktop client JSON passed the offline checks for private permissions and a distinct client ID. The existing read profile matched the chosen administrator. The operator subsequently ran the helper on port 18769. The grant and local verification have different outcomes, described below. The administrator's [membership scope](https://developers.google.com/workspace/admin/directory/reference/rest/v1/members/insert) permits membership management across groups allowed to that identity. The pilot limits the actual operation to a single reviewed addition. The [customer read scope](https://developers.google.com/workspace/admin/directory/reference/rest/v1/customers/get) supports the tenant check. The general executor's broader scope policy is unchanged.
 4. **Completed enrollment on the host.** On 12 December San ran the opt-in audit path of the helper at `44c3221881c394e515191bbf6ddb87cf9a082949` on port 18769. Google omitted the subject from its token metadata. The helper verified the tenant and matched a fresh authorization event, then saved the profile at 03:07:07 UTC. An independent Reports query confirmed a second event at 03:04:51.504 UTC with the same dedicated client, exact scopes, enrolled actor email and stable subject. The customer ID matched the directory reader. No matching denial or revocation was found through the check. Local validation confirmed a regular owner-only 0600 file in the private 0700 directory, the dedicated client, expected token endpoint, refresh material, matching account metadata and exactly the two pilot scopes. The two existing read profiles still use their original shared OAuth client. The saved credential has not been refreshed by the executor. Audit evidence correlates a grant to the administrator without cryptographically identifying an individual token.
 
@@ -93,7 +175,7 @@ Check the terminal for success. The helper checks the granted scope set and [Goo
 
 A successful run publishes `$GAMCFGDIR/oauth2.txt` atomically with mode 0600 and refuses replacement. This does not import the profile, start an executor or submit a proposal.
 
-### Remaining operator steps
+### Membership-only recovery path
 
 5. After authorization for offline installation, import the confirmed original profile once. Obtain separate permission before running any executor command, including the read-only preflight. The importer requires the selected client, the specified account and both approved scopes. The consent helper enforces exact equality even though the general GAMCP client also accepts standard identity scopes. Protect the source credential and remove the temporary copy after successful enrollment under the operator's credential policy.
 

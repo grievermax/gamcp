@@ -6,12 +6,17 @@ import os
 import stat
 from pathlib import Path
 
-from gamcp.google_api import IDENTITY_SCOPES
+from gamcp.google_api import AUTH, IDENTITY_SCOPES
 
 if __package__:
     from .membership import SCOPES
 else:
     from membership import SCOPES
+
+
+USER_SCOPES = frozenset(
+    {AUTH + "admin.directory.user", AUTH + "admin.directory.customer.readonly"}
+)
 
 
 def desktop_client(directory):
@@ -40,10 +45,13 @@ def check_client(directory, read_dirs):
             raise ValueError("Use a dedicated desktop client")
 
 
-def validate(info, account, client):
+def validate(info, account, client, *, user_creation=False):
     if not account or info.get("decoded_id_token", {}).get("email") != account:
         raise ValueError("Unexpected Google account in GAM profile")
-    if not SCOPES <= set(info["scopes"]) <= SCOPES | IDENTITY_SCOPES:
+    if user_creation:
+        if set(info["scopes"]) != USER_SCOPES:
+            raise ValueError("Unexpected user provisioning scopes")
+    elif not SCOPES <= set(info["scopes"]) <= SCOPES | IDENTITY_SCOPES:
         raise ValueError("Unexpected GAM scopes")
     if any(info[k] != client[k] for k in ("client_id", "client_secret")):
         raise ValueError("GAM profile differs from the selected desktop client")
@@ -55,7 +63,7 @@ def validate(info, account, client):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["check-client", "install"])
+    parser.add_argument("action", choices=["check-client", "install", "install-user"])
     args = parser.parse_args()
     os.umask(0o077)
     if args.action == "check-client":
@@ -67,7 +75,12 @@ def main():
         print("Distinct desktop client verified offline")
         return
     profile = json.loads(Path("/consent/oauth2.txt").read_bytes())
-    validate(profile, os.environ["PILOT_ACCOUNT"], desktop_client(Path("/consent")))
+    validate(
+        profile,
+        os.environ["PILOT_ACCOUNT"],
+        desktop_client(Path("/consent")),
+        user_creation=args.action == "install-user",
+    )
     destination = Path("/oauth/oauth2.txt")
     pending = destination.with_suffix(".pending")
     with pending.open("x") as stream:
