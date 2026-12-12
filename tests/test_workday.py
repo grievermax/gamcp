@@ -67,6 +67,8 @@ class Google:
 
     def request(self, method, path, **kwargs):
         if method == "GET":
+            if "/hasMember/" in path:
+                return {"isMember": False}
             return {"customerDomain": "darulghufran.org"}
         self.calls.append((method, path, kwargs.get("body")))
         if self.failure:
@@ -299,7 +301,7 @@ class WorkdayTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 membership.validate_target(claim, self.config, *invalid)
         self.assertEqual(self.api.calls, [])
-        membership.preflight(self.api, member.change.parent)
+        membership.preflight(self.api, *expected[2:])
         self.assertEqual(self.api.calls, [])
         membership.validate_target(claim, self.config, *expected)
         self.assertEqual(self.run_claim(claim)["status"], "succeeded")
@@ -312,6 +314,65 @@ class WorkdayTest(unittest.TestCase):
         with self.assertRaises(HTTPStatusError):
             self.run_claim(claim)
         self.assertEqual(len(self.api.calls), 1)
+
+    def test_pilot_stops_on_existing_or_inconclusive_membership(self):
+        from deploy.pilot import membership
+
+        for response in ({"isMember": True}, {}, {"isMember": 0}):
+            with (
+                patch.object(
+                    self.api,
+                    "request",
+                    side_effect=[{"customerDomain": "darulghufran.org"}, response],
+                ) as request,
+                self.assertRaises(ValueError),
+            ):
+                membership.preflight(self.api, "GROUP_ID", "fixture@darulghufran.org")
+            self.assertEqual(
+                request.call_args.args,
+                (
+                    "GET",
+                    "directory/v1/groups/GROUP_ID/hasMember/fixture%40darulghufran.org",
+                ),
+            )
+
+    def test_pilot_dedicated_client_and_minimal_profile(self):
+        from deploy.pilot import import_profile as importer
+
+        consent = self.directory / "consent"
+        consent.mkdir()
+        client = {
+            "client_id": "new.apps.googleusercontent.com",
+            "client_secret": "fixture",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+        }
+        path = consent / "client_secrets.json"
+        path.write_text(json.dumps({"installed": client}))
+        path.chmod(0o600)
+        old = self.directory / path.name
+        old.write_bytes(path.read_bytes())
+        with self.assertRaises(ValueError):
+            importer.check_client(consent, [self.directory])
+        old.write_text(json.dumps({"installed": {"client_id": "old"}}))
+        importer.check_client(consent, [self.directory])
+        account = "fixture@darulghufran.org"
+        profile = {
+            **client,
+            "decoded_id_token": {"email": account},
+            "refresh_token": "synthetic",
+            "scopes": sorted(importer.SCOPES),
+        }
+        importer.validate(profile, account, client)
+        for invalid in (
+            {"client_id": "other"},
+            {"client_secret": "other"},
+            {"scopes": profile["scopes"][:1]},
+            {"scopes": [*profile["scopes"], "unexpected"]},
+            {"decoded_id_token": {"email": "other"}},
+        ):
+            with self.assertRaises(ValueError):
+                importer.validate({**profile, **invalid}, account, client)
 
     def test_pilot_refuses_user_and_batch(self):
         from deploy.pilot import membership

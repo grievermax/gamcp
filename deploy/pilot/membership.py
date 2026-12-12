@@ -42,26 +42,29 @@ def validate_target(claim, config, request_id, manifest_hash, group_id, email):
         raise ValueError("Claim does not match the authorized pilot")
 
 
-def preflight(api, group_id):
+def preflight(api, group_id, email):
+    if not email.endswith("@" + TENANT):
+        raise ValueError("Expected a local member")
     customer = api.request("GET", "directory/v1/customers/my_customer")
     if customer.get("customerDomain") != TENANT:
         raise ValueError("Wrong tenant")
-    api.request(
-        "GET",
-        f"directory/v1/groups/{segment(group_id)}/members",
-        query={"maxResults": 1, "fields": "kind"},
+    membership = api.request(
+        "GET", f"directory/v1/groups/{segment(group_id)}/hasMember/{segment(email)}"
     )
-    print("Tenant and group read verified")
+    if membership.get("isMember") is not False:
+        raise ValueError("Existing membership or inconclusive read")
+    print("Tenant verified and membership absent")
 
 
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="operation", required=True)
     commands.add_parser("inspect")
-    commands.add_parser("preflight").add_argument("group_id")
+    check = commands.add_parser("preflight")
     execute = commands.add_parser("execute-approved-member")
-    execute.add_argument("group_id")
-    execute.add_argument("email")
+    for command in (check, execute):
+        command.add_argument("group_id")
+        command.add_argument("email")
     execute.add_argument("request_id", type=UUID)
     execute.add_argument("manifest_hash")
     args = parser.parse_args()
@@ -85,7 +88,7 @@ def main():
             api.profile.is_file(),
         )
         return
-    preflight(api, args.group_id)
+    preflight(api, args.group_id, args.email)
     if args.operation == "preflight":
         return
     claim = client.post("/claims", {})["claim"]
