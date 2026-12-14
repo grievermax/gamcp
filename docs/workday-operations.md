@@ -6,6 +6,8 @@ For production use [ChatGPT onboarding](chatgpt-onboarding.md) and the [manual e
 
 For optional one-click access from Workday, see [the tailnet pickup launcher](pickup-link.md).
 
+For a separate operator connection that allows a client agent to execute one approved directory batch, see [executor activation](executor-activation.md). This requires a broker upgrade and explicit host enrollment.
+
 ## Installation and enrollment
 
 Install this revision into dedicated, administrator-managed environments on the broker and executor hosts. The examples use `/opt/ghufran-gamcp/bin` for installed console scripts. Give each service its own non-login OS account and local state directory. Keep code and configuration protected from the MCP producer. The executor's existing fixed state directory is `/var/lib/gamcp-admin`. Both executor modes must point at this same directory and the same native approval database.

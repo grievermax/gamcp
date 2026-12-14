@@ -7,7 +7,7 @@ from graphlib import CycleError, TopologicalSorter
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from gamcp.approval import validate_proposal
 from gamcp.changes import build_request
@@ -49,6 +49,40 @@ def digest(raw):
 
 class Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class BatchTarget(Model):
+    request_id: UUID
+    manifest_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    selected_item_ids: list[str] = Field(min_length=1, max_length=30)
+
+    @field_validator("selected_item_ids")
+    @classmethod
+    def exact_ids(cls, ids):
+        if len(set(ids)) != len(ids) or any(str(UUID(k)) != k for k in ids):
+            raise ValueError("Expected unique canonical proposal UUIDs")
+        return ids
+
+
+class BatchClaim(BatchTarget):
+    completed_attempt_ids: list[UUID] = Field(max_length=29)
+
+
+def execution_order(dependencies, selected):
+    """Topological order with native manifest order as the tie breaker."""
+    pending = [key for key in dependencies if key in selected]
+    ordered = []
+    while pending:
+        ready = next(
+            (key for key in pending if set(dependencies[key]) <= set(ordered)), None
+        )
+        if ready is None:
+            raise ValueError("Invalid selection or dependencies")
+        ordered.append(ready)
+        pending.remove(ready)
+    if set(ordered) != set(selected):
+        raise ValueError("Unknown selected item")
+    return ordered
 
 
 class Artifact(Model):

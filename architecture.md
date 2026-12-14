@@ -9,6 +9,7 @@ flowchart LR
     BFF -->|Bearer + signed decision| Broker
     Broker --- Store[("Authoritative SQLite database")]
     Worker["Privileged executor"] -->|Claim, start, result| Broker
+    Operator["Optional operator MCP client"] -->|One authorized selection| Worker
     Broker -->|Manifest and Ed25519 receipt| Worker
     Worker --- Journal[("Local attempt and password journal")]
     Worker -->|Directory API| Google["Google Workspace"]
@@ -27,6 +28,8 @@ flowchart LR
 | `gamcp.hub.worker` | Poll one approved item, verify the native bytes and grant, obtain one successful start, persist the unique native UUID, reserve encrypted password pickup, call Google once, and report the outcome. |
 
 ## Production onboarding
+
+The [optional activation service](docs/executor-activation.md) hosts one MCP tool under the executor identity. A separate operator client invokes it over local stdio or a dedicated Cloudflare Access application. The executor calls `POST /api/approvals/v1/claims/batch` with the request ID, digest, exact approved selection and previously acknowledged attempt IDs from this invocation. The broker reserves one dependency-ready item at a time. The executor independently computes the same order and verifies every receipt against the pinned selection and immutable manifest. The default profiles restrict execution to onboarding. A separate, explicitly mounted directory write profile supports all native operations. The producer and BFF have no activation permission.
 
 The [production deployment](docs/workday-production-status.md) uses a manual runner in [deploy/pilot](deploy/pilot/onboarding.yaml). The ChatGPT connector has the producer role. The owner decides in Workday and an authorized host operator invokes one exact item at a time. The runner uses separate provisioning and membership profiles. It verifies the approved batch, request, digest, item, address and applicable group before starting a write. The custody process has no network or Google profile. The [browser pickup gateway](docs/pickup-link.md) relays an encrypted display over a Unix socket and has no journal or custody key. A separate report command publishes recorded outcomes and custody events without claiming work. The general polling mode stays disabled.
 

@@ -1,0 +1,40 @@
+name: gamcp-activation
+x-operator: &operator
+  image: gamcp-activation:local
+  build:
+    context: ../..
+    target: activation
+  user: "48063:48063"
+  read_only: true
+  restart: "no"
+  logging: {driver: none}
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  volumes:
+    - trust:/etc/gamcp-admin:ro
+    - journal:/var/lib/gamcp-admin
+    - key:/etc/gamcp-pickup:ro
+    - members:/profiles/members:ro
+    - users:/profiles/users:ro
+services:
+  operator:
+    <<: *operator
+    profiles: [stdio]
+    command: [--transport, stdio]
+    stdin_open: true
+  remote:
+    <<: *operator
+    profiles: [http]
+    command: [--transport, streamable-http]
+    ports: ["127.0.0.1:8768:8768"]
+    environment:
+      - ACTIVATION_HOST
+      - ACTIVATION_ISSUER
+      - ACTIVATION_AUDIENCE
+      - ACTIVATION_OPERATOR_EMAIL
+volumes:
+  trust: {external: true, name: "${ACTIVATION_TRUST:-gamcp-executor-trust}"}
+  journal: {external: true, name: "${ACTIVATION_JOURNAL:-gamcp-executor-state}"}
+  members: {external: true, name: "${ACTIVATION_MEMBERS:-gamcp-executor-oauth}"}
+  users: {external: true, name: "${ACTIVATION_USERS:-gamcp-users-oauth}"}
+  key: {external: true, name: "${ACTIVATION_KEY:-gamcp-onboarding-key}"}

@@ -131,7 +131,7 @@ def confirm_handoff(path, proposal_id):
             )
 
 
-def execute_claim(claim, config, client, api, path):
+def execute_claim(claim, config, client, api, path, *, created_user_ids=None):
     proposal, attempt, signed = inspect_claim(claim, config)
     key = str(proposal.proposal_id)
     start = client.post("/attempts/" + attempt + "/start", {})
@@ -179,8 +179,17 @@ def execute_claim(claim, config, client, api, path):
         if now() >= proposal.expires_at or int(time.time()) >= signed["exp"]:
             raise ValueError("Proposal expired before provider call")
         outcome = "uncertain"
-        api.request(body.method, body.path, body=body.body or None)
+        response = api.request(body.method, body.path, body=body.body or None)
         outcome = "succeeded"
+        if created_user_ids is not None and (
+            proposal.change.resource,
+            proposal.change.operation,
+        ) == ("user", "create"):
+            # Never return a provider response or password to MCP. Dependent
+            # memberships need the stable ID for an independent directory read.
+            created_user_ids[proposal.change.values["primaryEmail"].casefold()] = (
+                response.get("id") if isinstance(response, dict) else None
+            )
     except GoogleRejected:
         outcome = "failed"
     except (ValueError, ToolError, sqlite3.Error, KeyError):

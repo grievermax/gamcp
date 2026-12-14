@@ -28,6 +28,7 @@ from gamcp.hub.protocol import (
     DECISIONS,
     PREFIX,
     Artifact,
+    BatchTarget,
     Submission,
     canonical,
     digest,
@@ -68,7 +69,7 @@ class Google:
     def request(self, method, path, **kwargs):
         if method == "GET":
             if "/hasMember/" in path:
-                return {"isMember": False}
+                return {"isMember": getattr(self, "is_member", False)}
             return {"customerDomain": "darulghufran.org"}
         self.calls.append((method, path, kwargs.get("body")))
         if self.failure:
@@ -323,6 +324,7 @@ class WorkdayTest(unittest.TestCase):
         row = self.submit(sub.model_dump(mode="json")).json()["request"]
         decision = {
             **self.decision,
+            "idempotency_key": str(uuid4()),
             "id": row["id"],
             "manifest_sha256": row["manifest_sha256"],
             "selected_item_ids": ids[:1] if partial else ids,
@@ -330,15 +332,10 @@ class WorkdayTest(unittest.TestCase):
         self.assertEqual(self.decide(decision).status_code, 200)
         return sub.id, row["manifest_sha256"], ids, email
 
-    def test_manual_onboarding_full_request(self):
-        from types import SimpleNamespace
-
-        from deploy.pilot import onboarding
-
-        rid, digest, ids, email = self.onboarding_case()
-        members = Google()
-
+    def synthetic_users(self, email):
         class Users(Google):
+            created_id = "USER_1"
+
             def request(self, method, path, **kwargs):
                 if method == "GET" and "/users/" in path:
                     if not self.calls:
@@ -353,9 +350,447 @@ class WorkdayTest(unittest.TestCase):
                         "isDelegatedAdmin": False,
                         "suspended": False,
                     }
-                return super().request(method, path, **kwargs)
+                response = super().request(method, path, **kwargs)
+                return {"id": self.created_id} if method == "POST" else response
 
-        users = Users()
+        return Users()
+
+    def activation_case(self, **kwargs):
+        rid, sha, ids, email = self.onboarding_case(**kwargs)
+        target = BatchTarget(
+            request_id=rid,
+            manifest_sha256=sha,
+            selected_item_ids=ids[:1] if kwargs.get("partial") else ids,
+        )
+        return target, self.synthetic_users(email)
+
+    def activate(self, target, users=None, full=None):
+        from deploy.pilot import activation
+
+        return activation.activate(
+            target,
+            self.client,
+            self.config,
+            self.ledger,
+            users=users,
+            members=self.api,
+            full=full,
+        )
+
+    def test_batch_claim_filters_before_reservation(self):
+        selection, _ = self.activation_case()
+        target = {**selection.model_dump(mode="json"), "completed_attempt_ids": []}
+        path = "/claims/batch"
+        for role in ("producer", "bff"):
+            self.assertEqual(
+                self.http.post(
+                    PREFIX + path, json=target, headers=self.headers(role)
+                ).status_code,
+                401,
+            )
+        for invalid in [
+            {},
+            {**target, "command": "poll"},
+            {**target, "selected_item_ids": []},
+            {**target, "selected_item_ids": selection.selected_item_ids * 2},
+        ]:
+            self.assertEqual(
+                self.http.post(
+                    PREFIX + path, json=invalid, headers=self.headers("executor")
+                ).status_code,
+                422,
+            )
+        for override in [
+            {"request_id": str(uuid4())},
+            {"manifest_sha256": "0" * 64},
+            {"selected_item_ids": selection.selected_item_ids[:1]},
+            {"completed_attempt_ids": [str(uuid4())]},
+        ]:
+            self.assertIsNone(self.client.post(path, {**target, **override})["claim"])
+        with store.transaction(self.config["database"]) as db:
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM attempts").fetchone()[0], 0
+            )
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: self.client.post(path, target), range(2)))
+        self.assertEqual(sum(bool(r["claim"]) for r in results), 1)
+
+    def test_batch_partial_and_expired(self):
+        partial, users = self.activation_case(partial=True)
+        self.assertEqual(
+            self.activate(partial, users)["completed"], partial.selected_item_ids
+        )
+        self.assertFalse(self.api.calls)
+        expired, users = self.activation_case()
+        with patch("gamcp.hub.store.now", return_value=now() + timedelta(hours=1)):
+            self.assertEqual(self.activate(expired, users)["status"], "not_claimed")
+        self.assertFalse(users.calls)
+
+    def test_batch_stops_on_lost_acknowledgement(self):
+        target, users = self.activation_case()
+        self.client.lose_result = True
+        result = self.activate(target, users)
+        self.assertEqual(result["status"], "uncertain")
+        self.assertEqual(result["items"][0]["proposal_id"], target.selected_item_ids[0])
+        self.assertTrue(result["items"][0]["attempt_id"])
+        self.assertNotIn("lost response", str(result))
+        self.assertEqual(self.activate(target, users)["status"], "not_claimed")
+        self.assertEqual(len(users.calls), 1)
+        self.assertFalse(self.api.calls)
+
+    def test_batch_stops_on_user_id_change_or_inherited_access(self):
+        target, users = self.activation_case()
+        users.created_id = "different"
+        result = self.activate(target, users)
+        self.assertEqual(result["status"], "stopped")
+        self.assertEqual(result["completed"], target.selected_item_ids[:1])
+        self.assertEqual(result["remaining"], target.selected_item_ids[1:])
+        self.assertFalse(self.api.calls)
+        target, users = self.activation_case()
+        self.api.is_member = True
+        self.assertEqual(self.activate(target, users)["status"], "stopped")
+        self.assertFalse(self.api.calls)
+
+    def test_batch_mcp_executes_one_request(self):
+        import asyncio
+
+        from mcp.shared.memory import create_connected_server_and_client_session
+
+        from deploy.pilot import activation
+        from gamcp.server import build_server
+
+        self.assertEqual(self.decide().status_code, 200)  # Earlier unrelated approval.
+        target, users = self.activation_case(group_count=2)
+
+        async def simulate():
+            name = "execute_directory_batch"
+            self.assertNotIn(
+                name, [tool.name for tool in await build_server().list_tools()]
+            )
+            async with create_connected_server_and_client_session(
+                activation.build_server(
+                    lambda selection: self.activate(selection, users)
+                )
+            ) as session:
+                tools = (await session.list_tools()).tools
+                self.assertEqual([tool.name for tool in tools], [name])
+                self.assertTrue(tools[0].annotations.destructiveHint)
+                self.assertFalse(tools[0].annotations.readOnlyHint)
+                for status in ("succeeded", "not_claimed"):
+                    result = await session.call_tool(
+                        name, {"target": target.model_dump(mode="json")}
+                    )
+                    self.assertFalse(result.isError, str(result.content))
+                    self.assertEqual(result.structuredContent["status"], status)
+                    self.assertNotIn(users.calls[0][2]["password"], str(result))
+                    self.assertNotIn("USER_1", str(result))
+                self.assertEqual(len(users.calls), 1)
+                self.assertEqual(len(self.api.calls), 2)
+                self.assertEqual(self.detail()["execution_status"], "waiting")
+
+        asyncio.run(simulate())
+
+    def test_batch_rejects_substituted_receipt(self):
+        target, users = self.activation_case()
+        claim = self.claim()
+        with (
+            patch.object(self.client, "post", return_value={"claim": claim}) as post,
+            patch.object(users, "request", side_effect=AssertionError),
+        ):
+            self.assertEqual(
+                self.activate(
+                    target.model_copy(
+                        update={"selected_item_ids": target.selected_item_ids[:1]}
+                    ),
+                    users,
+                )["status"],
+                "stopped",
+            )
+        self.assertEqual(post.call_count, 1)
+
+    def generic_batch(self, changes, selected, deps):
+        proposals = [
+            self.member.model_copy(update={"proposal_id": uuid4(), "change": change})
+            for change in changes
+        ]
+        ids = [str(p.proposal_id) for p in proposals]
+        submission = Submission(
+            id=uuid4(),
+            reason="Synthetic batch",
+            items=[
+                Artifact(
+                    approval_json=p.signed_bytes().decode(),
+                    depends_on=[ids[j] for j in deps.get(i, [])],
+                )
+                for i, p in enumerate(proposals)
+            ],
+        )
+        row = self.submit(submission.model_dump(mode="json")).json()["request"]
+        target = BatchTarget(
+            request_id=submission.id,
+            manifest_sha256=row["manifest_sha256"],
+            selected_item_ids=[ids[i] for i in selected],
+        )
+        self.assertEqual(
+            self.decide(
+                {
+                    **self.decision,
+                    "idempotency_key": str(uuid4()),
+                    "id": row["id"],
+                    "manifest_sha256": target.manifest_sha256,
+                    "selected_item_ids": target.selected_item_ids,
+                }
+            ).status_code,
+            200,
+        )
+        return target
+
+    def test_batch_generic_dependency_order_and_omission(self):
+        changes = [
+            DirectoryChange(
+                resource="group_alias",
+                operation="create",
+                parent="GROUP_1",
+                values={"alias": "fixture@example.invalid"},
+            ),
+            DirectoryChange(
+                resource="group", operation="delete", target="GROUP_2", values={}
+            ),
+            DirectoryChange(
+                resource="group",
+                operation="update",
+                target="GROUP_1",
+                values={"name": "New group name"},
+            ),
+        ]
+        target = self.generic_batch(changes, [0, 2], {0: [2]})
+        result = self.activate(target, full=self.api)
+        self.assertEqual(result["completed"], target.selected_item_ids[::-1])
+        self.assertEqual([c[0] for c in self.api.calls], ["PATCH", "POST"])
+        self.assertEqual(result["remaining"], [])
+
+    def test_batch_does_not_partially_run_unsupported_scope(self):
+        changes = [
+            self.user.change.model_copy(
+                update={
+                    "values": {
+                        **self.user.change.values,
+                        "primaryEmail": "fixture@darulghufran.org",
+                    }
+                }
+            ),
+            DirectoryChange(
+                resource="domain",
+                operation="delete",
+                target="example.invalid",
+                values={},
+            ),
+        ]
+        target = self.generic_batch(changes, [0, 1], {})
+        users = self.synthetic_users("fixture@darulghufran.org")
+        self.assertEqual(self.activate(target, users)["status"], "stopped")
+        self.assertFalse(users.calls)
+
+    def test_full_profile_dispatches_every_supported_action(self):
+        from gamcp.changes import FIELDS, build_request
+
+        values = {
+            **self.user.change.values,
+            "name": "Fixture",
+            "email": "member@example.invalid",
+            "role": "MEMBER",
+            "alias": "alias@example.invalid",
+            "parentOrgUnitPath": "/",
+            "domainName": "example.invalid",
+            "domainAliasName": "alias.invalid",
+            "parentDomainName": "example.invalid",
+        }
+        updates = {
+            "user": "givenName",
+            "member": "role",
+            "group": "name",
+            "organizational_unit": "name",
+        }
+        changes = []
+        for (resource, operation), (required, _) in FIELDS.items():
+            parent = {
+                "user_alias": "USER_1",
+                "member": "GROUP_1",
+                "group_alias": "GROUP_1",
+            }.get(resource)
+            target = None
+            if operation != "create" and resource not in {"user_alias", "group_alias"}:
+                target = (
+                    "example.invalid" if resource.startswith("domain") else "USER_1"
+                )
+            fields = [updates[resource]] if operation == "update" else required.split()
+            changes.append(
+                DirectoryChange(
+                    resource=resource,
+                    operation=operation,
+                    target=target,
+                    parent=parent,
+                    values={key: values[key] for key in fields},
+                )
+            )
+        target = self.generic_batch(changes, range(len(changes)), {})
+        api = self.synthetic_users(values["primaryEmail"])
+        result = self.activate(target, full=api)
+        self.assertEqual(result["completed"], target.selected_item_ids)
+        self.assertEqual(
+            [call[:2] for call in api.calls],
+            [(request.method, request.path) for request in map(build_request, changes)],
+        )
+
+    def test_batch_full_profile_secondary_address(self):
+        email = self.user.change.values["primaryEmail"]
+        target = self.generic_batch(
+            [self.user.change, self.member.change], [0, 1], {1: [0]}
+        )
+        api = self.synthetic_users(email)
+        result = self.activate(target, full=api)
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual(len(api.calls), 2)
+
+    def test_batch_rejects_consumed_sibling_before_first_write(self):
+        target, users = self.activation_case()
+        with store.transaction(self.ledger) as db:
+            db.execute(
+                "INSERT INTO approvals VALUES(?,?,?,?,?,?)",
+                (
+                    target.selected_item_ids[-1],
+                    "test",
+                    "test",
+                    "test",
+                    now().isoformat(),
+                    "succeeded",
+                ),
+            )
+        result = self.activate(target, users)
+        self.assertEqual(result["stage"], "capability_check")
+        self.assertFalse(users.calls)
+        self.assertFalse(self.api.calls)
+
+    def test_batch_provider_failure_stops_siblings(self):
+        target, users = self.activation_case()
+        self.api.failure = GoogleRejected("Rejected")
+        result = self.activate(target, users)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["completed"], target.selected_item_ids[:1])
+        self.assertEqual(len(self.api.calls), 1)
+
+    def test_user_policy_requires_complete_non_admin_record(self):
+        from unittest.mock import Mock
+
+        account = {
+            "id": "USER_1",
+            "primaryEmail": "test@example.invalid",
+            "isAdmin": False,
+            "isDelegatedAdmin": False,
+        }
+        for change in [
+            DirectoryChange(
+                resource="user", operation="delete", target="USER_1", values={}
+            ),
+            DirectoryChange(
+                resource="user_alias",
+                operation="create",
+                parent="USER_1",
+                values={"alias": "fixture@example.invalid"},
+            ),
+        ]:
+            proposal = self.user.model_copy(update={"change": change})
+            for record in [
+                account,
+                {},
+                {**account, "id": "OTHER"},
+                {**account, "isAdmin": True},
+                {**account, "isDelegatedAdmin": None},
+                {**account, "primaryEmail": approval.APPROVER},
+            ]:
+                api = Mock()
+                api.request.side_effect = [
+                    {"customerDomain": "darulghufran.org"},
+                    record,
+                ]
+                if record is account:
+                    approval.check_google_policy(proposal, api)
+                else:
+                    with self.assertRaises(ToolError):
+                        approval.check_google_policy(proposal, api)
+
+    def test_remote_activation_requires_operator_and_separate_audience(self):
+        from types import SimpleNamespace
+
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        from deploy.pilot import activation
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        settings = {
+            "ACTIVATION_HOST": "activation.invalid",
+            "ACTIVATION_ISSUER": "https://test.cloudflareaccess.com",
+            "ACTIVATION_AUDIENCE": "operator-test",
+            "ACTIVATION_OPERATOR_EMAIL": "operator@example.invalid",
+        }
+
+        def headers(**overrides):
+            claims = {
+                "sub": "operator-1",
+                "type": "app",
+                "iss": settings["ACTIVATION_ISSUER"],
+                "aud": settings["ACTIVATION_AUDIENCE"],
+                "email": settings["ACTIVATION_OPERATOR_EMAIL"],
+                "iat": int(time.time()),
+                "exp": int(time.time()) + 60,
+                **overrides,
+            }
+            return {
+                "cf-access-jwt-assertion": jwt.encode(
+                    claims, key, algorithm="RS256", headers={"kid": "local"}
+                ),
+                "accept": "application/json, text/event-stream",
+            }
+
+        with patch.dict(os.environ, settings, clear=True):
+            app = activation.http_app()
+            with (
+                patch.object(
+                    app.keys,
+                    "get_signing_key_from_jwt",
+                    return_value=SimpleNamespace(key=key.public_key()),
+                ),
+                TestClient(app, base_url="https://activation.invalid") as client,
+            ):
+                request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+                for invalid in [
+                    {},
+                    headers(aud="producer"),
+                    headers(email="other@example.invalid"),
+                ]:
+                    self.assertEqual(
+                        client.post("/mcp", json=request, headers=invalid).status_code,
+                        401,
+                    )
+                response = client.post("/mcp", json=request, headers=headers())
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(
+                    [item["name"] for item in response.json()["result"]["tools"]],
+                    ["execute_directory_batch"],
+                )
+            del os.environ["ACTIVATION_AUDIENCE"]
+            with self.assertRaises(KeyError):
+                activation.http_app()
+
+    def test_manual_onboarding_full_request(self):
+        from types import SimpleNamespace
+
+        from deploy.pilot import onboarding
+
+        rid, digest, ids, email = self.onboarding_case()
+        members = Google()
+
+        users = self.synthetic_users(email)
         for index, pid in enumerate(ids):
             args = SimpleNamespace(
                 operation="preflight",

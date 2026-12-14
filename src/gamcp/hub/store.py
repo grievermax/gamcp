@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from uuid import uuid4
 
-from .protocol import WORKFLOW, canonical, digest, now
+from .protocol import WORKFLOW, canonical, digest, execution_order, now
 
 
 class Problem(Exception):
@@ -273,12 +273,44 @@ def decide(db, decision, principal, subject, jti, raw):
     return read(db, rid)
 
 
-def claim(db, executor, registry):
-    ids = db.execute(
-        "SELECT id FROM requests WHERE json_extract(state,'$.decision.status')='approved' ORDER BY rowid"
+def next_batch_item(state, target):
+    if state["manifest_sha256"] != target.manifest_sha256 or set(
+        state["decision"]["selected_item_ids"]
+    ) != set(target.selected_item_ids):
+        return None
+    items = {item["id"]: item for item in state["items"]}
+    order = execution_order(
+        {key: item["depends_on"] for key, item in items.items()},
+        target.selected_item_ids,
     )
+    # A new invocation starts empty. It cannot advance a partially executed
+    # request after a lost acknowledgement or competing manual execution.
+    completed = target.completed_attempt_ids
+    if len(completed) >= len(order):
+        return None
+    for key, attempt in zip(order, completed):
+        if items[key]["execution"] != {
+            "status": "succeeded",
+            "reference": str(attempt),
+        }:
+            return None
+    remaining = order[len(completed) :]
+    if any(items[key]["execution"]["status"] != "not_started" for key in remaining):
+        return None
+    return remaining[0]
+
+
+def claim(db, executor, registry, *, target=None):
+    query = "SELECT id FROM requests WHERE json_extract(state,'$.decision.status')='approved'"
+    if target:
+        ids = db.execute(query + " AND id=?", (str(target.request_id),))
+    else:
+        ids = db.execute(query + " ORDER BY rowid")
     for row in ids:
         state = read(db, row["id"])
+        next_item = next_batch_item(state, target) if target else None
+        if target and not next_item:
+            continue
         registration = registry.entries.get(
             (state["workflow"]["id"], state["workflow"]["version"])
         )
@@ -294,7 +326,8 @@ def claim(db, executor, registry):
         }
         for item in state["items"]:
             if (
-                item["id"] in state["decision"]["selected_item_ids"]
+                (not target or item["id"] == next_item)
+                and item["id"] in state["decision"]["selected_item_ids"]
                 and item["execution"]["status"] == "not_started"
                 and set(item["depends_on"]) <= succeeded
             ):

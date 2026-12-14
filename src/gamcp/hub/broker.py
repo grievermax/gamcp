@@ -18,6 +18,7 @@ from .protocol import (
     DECISIONS,
     MAX_BYTES,
     PREFIX,
+    BatchClaim,
     Decision,
     canonical,
 )
@@ -183,10 +184,13 @@ def application(config, registry=None, *, isolated=False):
                     and result["request"]["requested_by"]["id"] != role
                 ):
                     raise store.Problem("not_found", 404)
-            elif path == PREFIX + "/claims":
-                if json.loads(raw) != {}:
+            elif path in (PREFIX + "/claims", PREFIX + "/claims/batch"):
+                target = None
+                if path.endswith("/batch"):
+                    target = BatchClaim.model_validate_json(raw)
+                elif json.loads(raw) != {}:
                     raise store.Problem("invalid_claim", 400)
-                claim = store.claim(db, role, registry)
+                claim = store.claim(db, role, registry, target=target)
                 result = {"claim": None}
                 if claim:
                     state, item, attempt, manifest = claim
@@ -254,6 +258,7 @@ def application(config, registry=None, *, isolated=False):
             (PREFIX + "/submissions", "POST"),
             (PREFIX + "/submissions/{rid}", "GET"),
             (PREFIX + "/claims", "POST"),
+            (PREFIX + "/claims/batch", "POST"),
             (PREFIX + "/attempts/{attempt}/{operation}", "POST"),
             (PREFIX + "/attempts/{attempt}", "GET"),
         ]

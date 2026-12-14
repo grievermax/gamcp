@@ -11,9 +11,8 @@ from pathlib import Path
 
 from mcp.server.fastmcp.exceptions import ToolError
 
-from gamcp.changes import LIFETIME, Proposal, build_request
-from gamcp.google_api import AdminAPI, WRITE_SCOPES
-
+from gamcp.changes import EMAIL, LIFETIME, Proposal, build_request
+from gamcp.google_api import WRITE_SCOPES, AdminAPI
 
 TRUST_FILE = Path("/etc/gamcp-admin/allowed_signers")
 APPROVER = "mohammad.ihsan@darulghufran.org"
@@ -57,17 +56,23 @@ def verify_signature(proposal: Proposal, signature: Path, trust_file: Path = TRU
 
 
 def check_google_policy(proposal: Proposal, api: AdminAPI) -> None:
-    request = build_request(proposal.change)
+    build_request(proposal.change)
     tenant = api.request("GET", "directory/v1/customers/my_customer").get("customerDomain")
     if tenant != proposal.tenant:
         raise ToolError("The write OAuth profile is authorized for another Workspace tenant")
     change = proposal.change
-    target_user_path = request.path
-    if change.resource == "user_alias":
-        target_user_path = request.path.split("/aliases", 1)[0]
     if change.resource == "user_alias" or change.resource == "user" and change.operation in {"update", "delete"}:
-        target = api.request("GET", target_user_path, query={"fields": "id,primaryEmail,isAdmin,isDelegatedAdmin"})
-        if target.get("isAdmin") or target.get("isDelegatedAdmin") or target.get("primaryEmail", "").casefold() == APPROVER:
+        target_id = change.parent if change.resource == "user_alias" else change.target
+        target = api.request("GET", f"directory/v1/users/{target_id}", query={"fields": "id,primaryEmail,isAdmin,isDelegatedAdmin"})
+        email = target.get("primaryEmail")
+        if (
+            target.get("id") != target_id
+            or target.get("isAdmin") is not False
+            or target.get("isDelegatedAdmin") is not False
+            or not isinstance(email, str)
+            or not EMAIL.fullmatch(email)
+            or email.casefold() == APPROVER
+        ):
             raise ToolError("Protected administrator accounts require the Google Admin console")
 
 

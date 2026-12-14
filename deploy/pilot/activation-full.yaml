@@ -1,0 +1,14 @@
+# Explicit opt-in override. Replaces both onboarding OAuth profile mounts.
+x-full: &full
+  environment:
+    ACTIVATION_PROFILE: full
+  volumes: !override
+    - trust:/etc/gamcp-admin:ro
+    - journal:/var/lib/gamcp-admin
+    - key:/etc/gamcp-pickup:ro
+    - full:/profiles/full:ro
+services:
+  operator: *full
+  remote: *full
+volumes:
+  full: {external: true, name: "${ACTIVATION_FULL_VOLUME:?Set a separate full directory OAuth volume}"}

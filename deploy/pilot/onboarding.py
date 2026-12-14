@@ -44,6 +44,15 @@ def check_batch(claim, config, request_id, digest, item_id, email):
     ):
         raise ValueError("Unexpected request, digest or target")
     proposals = [validate_proposal(i["approval_json"].encode()) for i in items]
+    if set(receipt["selected_item_ids"]) != {str(p.proposal_id) for p in proposals}:
+        raise ValueError("Expected full approval")
+    validate_onboarding(items, proposals, email)
+    return selected.change
+
+
+def validate_onboarding(items, proposals, email):
+    if not 1 <= len(items) <= 4 or not email.endswith("@" + TENANT):
+        raise ValueError("Expected one internal user")
     first = proposals[0]
     creation = first.change
     if (
@@ -53,7 +62,6 @@ def check_batch(claim, config, request_id, digest, item_id, email):
         or set(creation.values)
         != {"primaryEmail", "givenName", "familyName", "orgUnitPath"}
         or items[0]["depends_on"]
-        or set(receipt["selected_item_ids"]) != {str(p.proposal_id) for p in proposals}
     ):
         raise ValueError("Expected full approval of one new internal user")
     seen = set()
@@ -67,11 +75,10 @@ def check_batch(claim, config, request_id, digest, item_id, email):
         ):
             raise ValueError("Unexpected onboarding membership")
         seen.add(change.parent)
-    return selected.change
 
 
-def check_user(api, email, user_id=None):
-    if not email.endswith("@" + TENANT):
+def check_user(api, email, user_id=None, *, internal_only=True):
+    if internal_only and not email.endswith("@" + TENANT):
         raise ValueError("Wrong user domain")
     if (
         api.request("GET", "directory/v1/customers/my_customer").get("customerDomain")
@@ -135,6 +142,15 @@ def run_one(args, client, config, users, members, ledger):
     )
 
 
+def check_ledger(path):
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise ValueError("Journal integrity failure")
+        db.execute("SELECT id,outcome FROM approvals LIMIT 0")
+        db.execute("SELECT proposal_id,status FROM password_pickup LIMIT 0")
+        db.execute("SELECT id,reported FROM workday_attempts LIMIT 0")
+
+
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="operation", required=True)
@@ -156,11 +172,7 @@ def main():
         command.add_argument("--group-id")
     args = parser.parse_args()
     os.umask(0o077)
-    with sqlite3.connect(f"file:{LEDGER}?mode=ro", uri=True) as db:
-        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            raise ValueError("Journal integrity failure")
-        db.execute("SELECT id,outcome FROM approvals LIMIT 0")
-        db.execute("SELECT proposal_id,status FROM password_pickup LIMIT 0")
+    check_ledger(LEDGER)
     if args.operation == "confirm-handoff":
         confirm_handoff(LEDGER, str(args.proposal_id))
         return
