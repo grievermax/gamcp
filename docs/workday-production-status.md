@@ -1,6 +1,6 @@
 # GAMCP and Workday production readiness
 
-Updated 12 December 2026 UTC. Both Google profiles are installed. Read-only checks passed for all four proposed accounts and all four target groups. The first account-only production write succeeded and was independently verified. One-time administrator pickup and verified recipient handoff are complete. No membership write has been tested. See the timestamped status below. The previous single-membership pilot is retired.
+The following readiness snapshot is from 12 December 2026 UTC. Both Google profiles are installed. Read-only checks passed for all four proposed accounts and all four target groups. The first account-only production write succeeded and was independently verified. One-time administrator pickup and verified recipient handoff are complete. No membership write has been tested. See the timestamped status below. The previous single-membership pilot is retired.
 
 ## Browser pickup update, 12 December 2026
 
@@ -10,13 +10,15 @@ All 43 isolated tests passed. Browser tests with synthetic data covered mobile a
 
 ## Production deployment
 
-[Start the next onboarding in ChatGPT](chatgpt-onboarding.md). The production deployment is manual. ChatGPT prepares and submits requests and reads their status. Workday records the signed owner decision. An authorized operator on Marcomm Station runs the approved items individually. The manual runner has no polling action. The custodian can use [browser pickup](pickup-link.md) or the manual terminal command.
+[Start the next onboarding in ChatGPT](chatgpt-onboarding.md). The existing single-operator HTTP connector can prepare, submit and inspect requests, then relay [one approved batch](executor-activation.md) to the private executor. Workday records the signed owner decision. The operator must separately authorize execution. The manual runner remains available for individually authorized onboarding items. Use only one execution path at a time. The manual runner has no polling action. The custodian can use [browser pickup](pickup-link.md) or the manual terminal command.
 
 - On 12 December the production broker and MCP producer were running image `gamcp-production:fcb07a54b136` with restart policy `unless-stopped`. The production tunnel was running. No source differences under `src/` were found between that revision and the checked branch. No Workday or broker redeployment was required. The reported Workday version is v23, environment revision 7.
 - The connected ChatGPT app exposed preparation, submission and status tools. A live status read matched the original successful request, item ID, manifest digest and final custody event. Four synthetic preparation results from that app passed offline validation in the pinned runner image with the expected requester and dependency structure. No synthetic request was submitted. The earlier production submission used the GAMCP producer. A separate live submission from the ChatGPT app was not performed in this check.
 - All 35 isolated tests passed again with Node available, including the full synthetic onboarding flow and signature interoperability. Compose validation passed. The installed membership profile completed read-only membership checks covering direct and nested access on all four intended group IDs for the account without group assignments. Each returned absent. A real membership insert still needs its first authorized trial. No other user was processed.
 
 ## Current authorization
+
+Follow the [permission boundary](workday-operations.md#permission-boundary) for read-only checks, preflight and writes.
 
 **Hold further production writes.** The operator separately authorized one production execution for the approved account-only request. That authority was consumed. Do not repeat the creation. Keep scheduling and general polling off. The original administrator remains selected. On Marcomm Station, `~/.config/gamcp-production/onboarding-review.json` and the adjacent `onboarding-review-notes.json` are owner-only (0600). The notes identify the unchanged draft by SHA-256 and record the operator's timing and custody decisions. These files have no execution authority. Keep personnel details and group IDs out of this public repository.
 
@@ -119,7 +121,7 @@ install_onboarding_profile membership-consent gamcp-executor-oauth install membe
 install_onboarding_profile user-consent gamcp-users-oauth install-user membership-consent
 ```
 
-After explicit permission for read-only preflight, use the confirmed private email. The new-account check expects a verified tenant and a Google user lookup returning 404. Independently rule out group aliases, deleted accounts and pending provisioning.
+Use the confirmed private email for read-only preflight without separate permission. The new-account check expects a verified tenant and a Google user lookup returning 404. Independently rule out group aliases, deleted accounts and pending provisioning.
 
 ```sh
 onboarding_command() { docker compose -f deploy/pilot/onboarding.yaml run --rm "$@"; }
@@ -249,7 +251,7 @@ A successful run publishes `$GAMCFGDIR/oauth2.txt` atomically with mode 0600 and
 
 ### Membership-only recovery path
 
-5. After authorization for offline installation, import the confirmed original profile once. Obtain separate permission before running any executor command, including the read-only preflight. The importer requires the selected client, the specified account and both approved scopes. The consent helper enforces exact equality even though the general GAMCP client also accepts standard identity scopes. Protect the source credential and remove the temporary copy after successful enrollment under the operator's credential policy.
+5. After authorization for offline installation, import the confirmed original profile once. Read-only diagnostics and preflight require no additional permission. Obtain separate permission for executor writes. The importer requires the selected client, the specified account and both approved scopes. The consent helper enforces exact equality even though the general GAMCP client also accepts standard identity scopes. Protect the source credential and remove the temporary copy after successful enrollment under the operator's credential policy.
 
 ```sh
 cd "$HOME/projects/gam-mcp"
@@ -262,7 +264,7 @@ docker run --rm --network none --read-only --user 0:0 \
   --entrypoint /app/.venv/bin/python gamcp-membership-pilot:local /app/import_profile.py install
 ```
 
-Only after renewed target confirmation and preflight authorization, use the updated private draft. Verify the stable IDs, primary addresses and administrator flags with the read profile before proceeding.
+Use the updated private draft after renewed target confirmation. Read-only preflight requires no additional permission. Verify the stable IDs, primary addresses and administrator flags with the read profile before proceeding.
 
 ```sh
 export GROUP_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["change"]["parent"])' "$HOME/.config/gamcp-production/membership-review.json")"

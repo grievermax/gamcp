@@ -10,6 +10,7 @@ from uuid import UUID
 from cryptography.fernet import Fernet
 
 from gamcp.approval import validate_proposal
+from gamcp.changes import ID
 from gamcp.google_api import AdminAPI, GoogleRejected, segment
 from gamcp.hub.client import Client
 from gamcp.hub.protocol import TENANT
@@ -25,7 +26,7 @@ from gamcp.hub.worker import (
 )
 
 from .import_profile import USER_SCOPES
-from .membership import LEDGER, SCOPES, preflight
+from .membership import LEDGER, SCOPES, CheckFailed, preflight
 
 KEY = "/etc/gamcp-pickup/key.json"
 USERS = Path("/profiles/users")
@@ -64,27 +65,33 @@ def validate_onboarding(items, proposals, email):
         or items[0]["depends_on"]
     ):
         raise ValueError("Expected full approval of one new internal user")
+    validate_memberships(items[1:], proposals[1:], email, [str(first.proposal_id)])
+
+
+def validate_memberships(items, proposals, email, dependencies):
+    if len(items) > 3 or not email.endswith("@" + TENANT):
+        raise CheckFailed("unsupported_batch")
     seen = set()
-    for item, proposal in zip(items[1:], proposals[1:]):
+    for item, proposal in zip(items, proposals):
         change = proposal.change
         if (
             (change.resource, change.operation) != ("member", "create")
             or change.values != {"email": email, "role": "MEMBER"}
             or change.parent in seen
-            or item["depends_on"] != [str(first.proposal_id)]
+            or item["depends_on"] != dependencies
         ):
-            raise ValueError("Unexpected onboarding membership")
+            raise CheckFailed("unsupported_batch")
         seen.add(change.parent)
 
 
-def check_user(api, email, user_id=None, *, internal_only=True):
+def check_user(api, email, user_id=None, *, internal_only=True, existing=False):
     if internal_only and not email.endswith("@" + TENANT):
         raise ValueError("Wrong user domain")
     if (
         api.request("GET", "directory/v1/customers/my_customer").get("customerDomain")
         != TENANT
     ):
-        raise ValueError("Wrong tenant")
+        raise CheckFailed("tenant_mismatch")
     try:
         user = api.request(
             "GET",
@@ -94,22 +101,27 @@ def check_user(api, email, user_id=None, *, internal_only=True):
             },
         )
     except GoogleRejected as exc:
-        if (
-            user_id is None
-            and str(exc) == "Google Admin SDK rejected the request with HTTP 404"
-        ):
-            return
+        if str(exc) == "Google Admin SDK rejected the request with HTTP 404":
+            if user_id is None and not existing:
+                return
+            raise CheckFailed("user_not_found") from None
         raise
+    if user_id is None and not existing:
+        raise CheckFailed("user_exists")
+    current_id = user.get("id")
     if (
-        not user_id
-        or user.get("id") != user_id
+        not isinstance(current_id, str)
+        or not ID.fullmatch(current_id)
+        or (user_id is not None and current_id != user_id)
         or user.get("primaryEmail") != email
-        or any(
-            user.get(field) is not False
-            for field in ("suspended", "archived", "isAdmin", "isDelegatedAdmin")
-        )
     ):
-        raise ValueError("User exists or account differs from verified new user")
+        raise CheckFailed("user_identity_mismatch")
+    if any(
+        user.get(field) is not False
+        for field in ("suspended", "archived", "isAdmin", "isDelegatedAdmin")
+    ):
+        raise CheckFailed("user_inactive_or_privileged")
+    return current_id
 
 
 def profile(path, scopes):

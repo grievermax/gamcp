@@ -24,7 +24,7 @@ Treat access to this service as delegated execution authority for any eligible r
 
 3. Verify each result in Workday and Google. For new accounts check stable ID, primary address, name, OU, privileges, required password change and intended memberships. Leave [private pickup](pickup-link.md), reporting and verified handoff with the designated custodian and host operator. This MCP exposes no pickup action.
 
-The approved selection may exclude items. The tool requires the entire selected set and derives all actions from the original manifest. It executes dependencies first, using manifest order among ready items. The broker reserves the next item only if the already successful attempts match this invocation exactly and all other selected items remain unstarted. Every step requires a verified signed receipt, confirmed start and shared local UUID reservation. Dependent memberships require the new user's stable ID from the creation response to match a fresh read by address. Direct or inherited membership, a changed account or propagation delay stops the batch.
+The approved selection may exclude items. The tool requires the entire selected set and derives all actions from the original manifest. It executes dependencies first, using manifest order among ready items. The broker reserves the next item only if the already successful attempts match this invocation exactly and all other selected items remain unstarted. Every step requires a verified signed receipt, confirmed start and shared local UUID reservation. For each new account the executor waits ten seconds once before claiming its first dependent membership. It checks the signed deadline before and after this pause and never polls or retries. Dependent memberships require the new user's stable ID from the creation response to match a fresh read by address. Direct or inherited membership, a changed account or propagation delay stops the batch.
 
 ## Results and recovery
 
@@ -37,13 +37,30 @@ The response includes the request UUID, status, stage, attempted items with prop
 
 A timeout or disconnect does **not** establish that the executor stopped. Never retry automatically. Inspect the original request, journal and Google state and [reconcile by attempt ID](workday-operations.md#recovery). A fresh call cannot resume a partially executed request. Review any outstanding work separately and exclude completed or unresolved effects. The original 30-minute deadline still applies.
 
+### Diagnostics
+
+Read-only diagnosis and preflight with existing access require no extra permission. A stopped batch returns a fixed `reason_code` and `diagnostic_recorded`. Look for `user_not_found`, `missing_created_user_id`, `user_identity_mismatch`, `user_inactive_or_privileged`, `membership_exists`, `membership_inconclusive`, or the corresponding read failure. Treat `execution_or_reporting_unconfirmed` and `provider_unconfirmed` as ambiguous. Diagnostic failure never authorizes a repeat.
+
+The executor appends these codes to `batch_failures` in its existing `approvals.sqlite3` journal. On the host use a read-only SQLite connection and bind the request or attempt UUID below. The table is created on the first recorded failure. Earlier attempts have no retrospective codes. An attempt ID is available only after a verified claim. If the journal is unavailable or invalid, the response flags the diagnostic as unrecorded.
+
+```sql
+SELECT at, request_id, attempt_id, proposal_id, status, stage, reason_code
+FROM batch_failures
+WHERE request_id = :id OR attempt_id = :id
+ORDER BY rowid;
+```
+
+### Membership-only recovery
+
+For an existing account submit a fresh request with one to three outstanding additions. Use distinct stable group IDs, the same exact internal primary address, role `MEMBER`, default delivery and no dependencies. Reconfirm the account and each group, address aliases, and direct and inherited access. Workday approval and separate host confirmation still apply. The restricted executor pins the active non-admin account’s stable Google ID before the first addition and checks it again by primary address before each write. A changed identity or existing access stops the batch. There is no account creation, propagation delay or password pickup in this path.
+
 ## Host installation
 
 Upgrade the broker first and forward the executor-only `POST /api/approvals/v1/claims/batch` route. Older brokers cannot service this tool. There is no fallback to claiming unrelated work. Preserve the existing protected trust, journal and custody mounts from the [manual deployment](workday-production-status.md#controlled-execution-and-handoff). Keep the general poller and competing runners off.
 
 Choose an authority level before enabling access.
 
-- **Onboarding by default.** The split provisioning and membership profiles support a selected root-OU internal user creation with up to three dependent ordinary memberships. An unsupported selection stops before any write.
+- **Onboarding by default.** The split provisioning and membership profiles support a selected root-OU internal user creation with up to three dependent ordinary memberships, or the membership-only recovery described above. An unsupported selection stops before any write.
 - **All directory actions by explicit enrollment.** Provision a separate protected volume containing the exact `WRITE_SCOPES` OAuth profile described in the [operator runbook](workday-operations.md#installation-and-enrollment). Set `ACTIVATION_FULL_VOLUME` to its name. Include `-f deploy/pilot/activation-full.yaml` immediately after the base Compose file in all commands. This override requires Compose support for `!override`, replaces the two restricted mounts and selects full mode. Check the rendered configuration before enabling it. This mode supports all native user, group, membership, alias, OU and domain operations, subject to tenant, protected-account and Google permission checks. It includes destructive actions. The client cannot change profile mode.
 
 Build from the reviewed checkout on the host. This command creates a separate image and starts no services.

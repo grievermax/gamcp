@@ -1,5 +1,11 @@
 # Operating the Workday GAMCP integration
 
+## Permission boundary
+
+Perform scoped read-only diagnostics and preflight checks with existing access without asking for separate permission. This includes Google Directory and audit GETs, broker status, non-secret journal lookups, service health, executor `inspect` and `preflight`. Never poll for readiness. Never use a claim, executor activation, reporting, reconciliation, pickup or a live provider write as a diagnostic.
+
+Keep explicit authorization for writes, including submissions, configuration, deployment, credentials and reconciliation. Each directory write through this integration requires Workday approval and separate host execution authorization for the exact item or selected batch. Custodian-only access still applies to password pickup.
+
 ## Current production path
 
 For production use [ChatGPT onboarding](chatgpt-onboarding.md) and the [manual execution runbook](workday-production-status.md#controlled-execution-and-handoff). The deployed runner uses two restricted profiles. Keep the general polling executor and scheduling off. The generic installation and polling examples below describe a separate deployment mode.

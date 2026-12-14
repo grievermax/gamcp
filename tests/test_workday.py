@@ -332,13 +332,13 @@ class WorkdayTest(unittest.TestCase):
         self.assertEqual(self.decide(decision).status_code, 200)
         return sub.id, row["manifest_sha256"], ids, email
 
-    def synthetic_users(self, email):
+    def synthetic_users(self, email, *, existing=False):
         class Users(Google):
             created_id = "USER_1"
 
             def request(self, method, path, **kwargs):
                 if method == "GET" and "/users/" in path:
-                    if not self.calls:
+                    if not self.calls and not existing:
                         raise GoogleRejected(
                             "Google Admin SDK rejected the request with HTTP 404"
                         )
@@ -364,7 +364,7 @@ class WorkdayTest(unittest.TestCase):
         )
         return target, self.synthetic_users(email)
 
-    def activate(self, target, users=None, full=None):
+    def activate(self, target, users=None, full=None, sleep=lambda seconds: None):
         from deploy.pilot import activation
 
         return activation.activate(
@@ -375,7 +375,185 @@ class WorkdayTest(unittest.TestCase):
             users=users,
             members=self.api,
             full=full,
+            sleep=sleep,
         )
+
+    def test_batch_waits_once_before_first_dependent_claim(self):
+        target, users = self.activation_case()
+        delays = []
+
+        def wait(seconds):
+            delays.append(seconds)
+            with store.transaction(self.config["database"]) as db:
+                self.assertEqual(
+                    [
+                        row["status"]
+                        for row in db.execute("SELECT status FROM attempts")
+                    ],
+                    ["succeeded"],
+                )
+
+        self.assertEqual(
+            self.activate(target, users, sleep=wait)["status"], "succeeded"
+        )
+        self.assertEqual(delays, [10])
+        self.assertEqual(len(self.api.calls), 3)
+
+    def test_batch_wait_respects_expiry(self):
+        from deploy.pilot import activation
+
+        target, users = self.activation_case()
+        delays = []
+        with patch.object(
+            activation, "now", return_value=now() + timedelta(minutes=29)
+        ):
+            result = self.activate(target, users, sleep=delays.append)
+        self.assertEqual(result["reason_code"], "proposal_expired")
+        self.assertEqual(result["completed"], target.selected_item_ids[:1])
+        self.assertFalse(delays)
+        self.assertFalse(self.api.calls)
+        with store.transaction(self.ledger) as db:
+            row = db.execute(
+                "SELECT request_id,attempt_id,reason_code FROM batch_failures"
+            ).fetchone()
+            self.assertEqual(
+                tuple(row), (str(target.request_id), None, "proposal_expired")
+            )
+
+    def recovery_items(self, count=3):
+        return [
+            DirectoryChange(
+                resource="member",
+                operation="create",
+                parent=f"G_{i}",
+                values={"email": "fixture@darulghufran.org", "role": "MEMBER"},
+            )
+            for i in range(count)
+        ]
+
+    def test_recovery_three_existing_user_memberships_only(self):
+        target = self.generic_batch(self.recovery_items(), range(3), {})
+        users = self.synthetic_users("fixture@darulghufran.org", existing=True)
+        delays = []
+        result = self.activate(target, users, sleep=delays.append)
+        self.assertEqual(result["completed"], target.selected_item_ids)
+        self.assertFalse(delays)
+        self.assertFalse(users.calls)
+        self.assertEqual(
+            [c[1] for c in self.api.calls],
+            [f"directory/v1/groups/G_{i}/members" for i in range(3)],
+        )
+        with store.transaction(self.ledger) as db:
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM password_pickup").fetchone()[0], 0
+            )
+
+    def test_recovery_rejects_invalid_batches_before_any_write(self):
+        users = self.synthetic_users("fixture@darulghufran.org", existing=True)
+        for override in [
+            {"email": "other@darulghufran.org"},
+            {"email": "fixture@example.invalid"},
+            {"role": "OWNER"},
+            {"delivery_settings": "DAILY"},
+        ]:
+            changes = self.recovery_items(2)
+            changes[1].values.update(override)
+            target = self.generic_batch(changes, [0, 1], {})
+            self.assertEqual(
+                self.activate(target, users)["reason_code"], "unsupported_batch"
+            )
+        one = self.recovery_items(1)
+        for changes, deps in [
+            (one * 2, {}),
+            (self.recovery_items(4), {}),
+            (self.recovery_items(2), {1: [0]}),
+        ]:
+            target = self.generic_batch(changes, range(len(changes)), deps)
+            self.assertEqual(
+                self.activate(target, users)["reason_code"], "unsupported_batch"
+            )
+        self.assertFalse(self.api.calls)
+
+    def test_recovery_pin_and_sanitized_failure_journal(self):
+        users = self.synthetic_users("fixture@darulghufran.org", existing=True)
+        target = self.generic_batch(self.recovery_items(), range(3), {})
+        get = users.request
+
+        def replace_user(*args, **kwargs):
+            record = get(*args, **kwargs)
+            if self.api.calls and "id" in record:
+                record["id"] = "REPLACEMENT"
+            return record
+
+        with patch.object(users, "request", side_effect=replace_user):
+            result = self.activate(target, users)
+        self.assertEqual(result["reason_code"], "user_identity_mismatch")
+        self.assertEqual(len(self.api.calls), 1)
+        with store.transaction(self.ledger) as db:
+            row = db.execute(
+                "SELECT * FROM batch_failures WHERE request_id=?",
+                (str(target.request_id),),
+            ).fetchone()
+            self.assertEqual(row["attempt_id"], result["items"][1]["attempt_id"])
+            self.assertEqual(row["proposal_id"], target.selected_item_ids[1])
+            self.assertEqual(row["reason_code"], "user_identity_mismatch")
+            self.assertNotIn("REPLACEMENT", str(tuple(row)))
+            self.assertNotIn("@", str(tuple(row)))
+
+    def test_recovery_rejects_unsafe_account_and_inherited_access(self):
+        users = self.synthetic_users("fixture@darulghufran.org", existing=True)
+        for field in ["isAdmin", "isDelegatedAdmin", "archived", "suspended"]:
+            target = self.generic_batch(self.recovery_items(1), [0], {})
+            with patch.object(
+                users,
+                "request",
+                side_effect=[
+                    {"customerDomain": "darulghufran.org"},
+                    {"customerDomain": "darulghufran.org"},
+                    {
+                        "primaryEmail": "fixture@darulghufran.org",
+                        "id": "USER_1",
+                        "isAdmin": False,
+                        "isDelegatedAdmin": False,
+                        "archived": False,
+                        "suspended": False,
+                        field: True,
+                    },
+                ],
+            ):
+                self.assertEqual(
+                    self.activate(target, users)["reason_code"],
+                    "user_inactive_or_privileged",
+                )
+        target = self.generic_batch(self.recovery_items(1), [0], {})
+        self.api.is_member = True
+        self.assertEqual(
+            self.activate(target, users)["reason_code"], "membership_exists"
+        )
+        self.assertFalse(self.api.calls)
+
+    def test_batch_diagnostics_do_not_create_or_repair_a_missing_ledger(self):
+        target, users = self.activation_case()
+        for empty in (False, True):
+            path = self.directory / "uninitialized.db"
+            if empty:
+                path.touch()
+            with patch.object(self, "ledger", path):
+                result = self.activate(target, users)
+            self.assertFalse(result["diagnostic_recorded"])
+            self.assertEqual(result["reason_code"], "ledger_unavailable")
+            self.assertEqual(path.exists(), empty)
+            if empty:
+                self.assertEqual(path.read_bytes(), b"")
+
+    def test_batch_diagnostics_never_copy_provider_error(self):
+        target = self.generic_batch(self.recovery_items(1), [0], {})
+        users = self.synthetic_users("fixture@darulghufran.org", existing=True)
+        with patch.object(users, "request", side_effect=ToolError("sensitive-fixture")):
+            result = self.activate(target, users)
+        self.assertTrue(result["diagnostic_recorded"])
+        self.assertNotIn("sensitive-fixture", str(result))
+        self.assertNotIn(b"sensitive-fixture", self.ledger.read_bytes())
 
     def test_batch_claim_filters_before_reservation(self):
         selection, _ = self.activation_case()
@@ -434,6 +612,7 @@ class WorkdayTest(unittest.TestCase):
         self.assertEqual(result["items"][0]["proposal_id"], target.selected_item_ids[0])
         self.assertTrue(result["items"][0]["attempt_id"])
         self.assertNotIn("lost response", str(result))
+        self.assertEqual(result["reason_code"], "execution_or_reporting_unconfirmed")
         self.assertEqual(self.activate(target, users)["status"], "not_claimed")
         self.assertEqual(len(users.calls), 1)
         self.assertFalse(self.api.calls)

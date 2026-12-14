@@ -42,17 +42,23 @@ def validate_target(claim, config, request_id, manifest_hash, group_id, email):
         raise ValueError("Claim does not match the authorized pilot")
 
 
+class CheckFailed(ValueError):
+    """Only fixed local reason codes may cross the executor boundary."""
+
+
 def preflight(api, group_id, email, *, internal_only=True):
     if internal_only and not email.endswith("@" + TENANT):
         raise ValueError("Expected a local member")
     customer = api.request("GET", "directory/v1/customers/my_customer")
     if customer.get("customerDomain") != TENANT:
-        raise ValueError("Wrong tenant")
+        raise CheckFailed("tenant_mismatch")
     membership = api.request(
         "GET", f"directory/v1/groups/{segment(group_id)}/hasMember/{segment(email)}"
     )
+    if membership.get("isMember") is True:
+        raise CheckFailed("membership_exists")
     if membership.get("isMember") is not False:
-        raise ValueError("Existing membership or inconclusive read")
+        raise CheckFailed("membership_inconclusive")
 
 
 def main():
