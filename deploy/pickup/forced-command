@@ -1,0 +1,13 @@
+#!/bin/bash
+# OpenSSH authorized_keys forced command on the manual executor host.
+set -eu
+export LC_ALL=C
+[[ -t 0 && -t 1 && -t 2 ]] || exit 2
+[[ ${SSH_ORIGINAL_COMMAND:-} =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || exit 2
+cd "$(dirname "$0")/../.."
+image=sha256:17e07ef3a2aa99f1d3b2354f3c5e3c990af71561ebfd16211b3607ea5225badd
+if [[ $(docker image inspect gamcp-onboarding:local --format '{{.Id}}') != "$image" ]]; then
+    echo 'Unexpected onboarding image. Check the deployment record.' >&2
+    exit 1
+fi
+exec docker compose -f deploy/pilot/onboarding.yaml run --rm --no-deps custody pickup "$SSH_ORIGINAL_COMMAND"

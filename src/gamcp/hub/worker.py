@@ -210,24 +210,46 @@ def execute_claim(claim, config, client, api, path):
     return {"attempt_id": attempt, "proposal_id": key, "status": outcome}
 
 
+def wrap_display(secret, browser_key, proposal_id):
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    return browser_key.encrypt(
+        secret,
+        padding.OAEP(
+            mgf=padding.MGF1(hashes.SHA256()),
+            algorithm=hashes.SHA256(),
+            label=proposal_id.encode(),
+        ),
+    )
+
+
+def _consume_pickup(path, proposal_id, config, *, browser_key=None):
+    """Commit once before display. Browser output is wrapped inside custody."""
+    with transaction(path) as db:
+        row = db.execute(
+            "SELECT ciphertext,expires_at FROM password_pickup WHERE proposal_id=? AND status='ready'",
+            (proposal_id,),
+        ).fetchone()
+        if not row or datetime.fromisoformat(row["expires_at"]) <= now():
+            raise ValueError("No retrievable password")
+        secret = Fernet(config["pickup_key"]).decrypt(row["ciphertext"])
+        if browser_key is not None:
+            secret = wrap_display(secret, browser_key, proposal_id)
+        db.execute(
+            "UPDATE password_pickup SET ciphertext=NULL,status='retrieved' WHERE proposal_id=?",
+            (proposal_id,),
+        )
+    return secret
+
+
 def pickup(path, proposal_id, config):
     # Opening the controlling terminal avoids stdout/logging and excludes unattended pipes.
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ValueError("Pickup requires a private interactive terminal")
     with open("/dev/tty", "w", encoding="utf-8") as terminal:
-        with transaction(path) as db:
-            row = db.execute(
-                "SELECT ciphertext,expires_at FROM password_pickup WHERE proposal_id=? AND status='ready'",
-                (proposal_id,),
-            ).fetchone()
-            if not row or datetime.fromisoformat(row["expires_at"]) <= now():
-                raise ValueError("No retrievable password")
-            plaintext = Fernet(config["pickup_key"]).decrypt(row["ciphertext"]).decode()
-            db.execute(
-                "UPDATE password_pickup SET ciphertext=NULL,status='retrieved' WHERE proposal_id=?",
-                (proposal_id,),
-            )
-        terminal.write(plaintext + "\n")
+        secret = _consume_pickup(path, proposal_id, config)
+        terminal.write(secret.decode() + "\n")
         terminal.flush()
 
 

@@ -12,7 +12,7 @@ flowchart LR
     Broker -->|Manifest and Ed25519 receipt| Worker
     Worker --- Journal[("Local attempt and password journal")]
     Worker -->|Directory API| Google["Google Workspace"]
-    Custodian["Authorized credential custodian"] -->|One-time local pickup| Worker
+    Custodian["Authorized credential custodian"] -->|One-time terminal or private browser pickup| Worker
 ```
 
 ## Components
@@ -28,7 +28,7 @@ flowchart LR
 
 ## Production onboarding
 
-The [production deployment](docs/workday-production-status.md) uses a manual runner in [deploy/pilot](deploy/pilot/onboarding.yaml). The ChatGPT connector has the producer role. The owner decides in Workday and an authorized host operator invokes one exact item at a time. The runner uses separate provisioning and membership profiles. It verifies the approved batch, request, digest, item, address and applicable group before starting a write. The custody process has no network or Google profile. A separate report command publishes recorded outcomes and custody events without claiming work. The general polling mode stays disabled.
+The [production deployment](docs/workday-production-status.md) uses a manual runner in [deploy/pilot](deploy/pilot/onboarding.yaml). The ChatGPT connector has the producer role. The owner decides in Workday and an authorized host operator invokes one exact item at a time. The runner uses separate provisioning and membership profiles. It verifies the approved batch, request, digest, item, address and applicable group before starting a write. The custody process has no network or Google profile. The [browser pickup gateway](docs/pickup-link.md) relays an encrypted display over a Unix socket and has no journal or custody key. A separate report command publishes recorded outcomes and custody events without claiming work. The general polling mode stays disabled.
 
 ## Storage and lifecycle
 

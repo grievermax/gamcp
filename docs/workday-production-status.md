@@ -2,9 +2,15 @@
 
 Updated 12 December 2026 UTC. Both Google profiles are installed. Read-only checks passed for all four proposed accounts and all four target groups. The first account-only production write succeeded and was independently verified. One-time administrator pickup and verified recipient handoff are complete. No membership write has been tested. See the timestamped status below. The previous single-membership pilot is retired.
 
+## Browser pickup update, 12 December 2026
+
+The production broker now uses `gamcp-production:pickup-4dbc612ac389`. The producer and manual runner are unchanged. The existing tailnet HTTPS route serves `gamcp-browser:dec12-v2` from the private pickup Compose project. The network-disabled custody process shares the existing journal and key. Reporting and verified handoff remain manual. The previous static launcher configuration is saved as `compose.static.yaml` in the deployment directory.
+
+All 43 isolated tests passed. Browser tests with synthetic data covered mobile and desktop widths, one-time decryption and rejection of repeated pickup. The live page and encrypted sample exchange were verified separately. The deployment host was denied by the live identity check as expected. A signed-in custodian device still needs to run the sample to verify the complete live path. No production pickup was performed during deployment.
+
 ## Production deployment
 
-[Start the next onboarding in ChatGPT](chatgpt-onboarding.md). The production deployment is manual. ChatGPT prepares and submits requests and reads their status. Workday records the signed owner decision. An authorized operator on Marcomm Station runs the approved items individually. The manual runner has no polling action. Password pickup remains local to the custodian.
+[Start the next onboarding in ChatGPT](chatgpt-onboarding.md). The production deployment is manual. ChatGPT prepares and submits requests and reads their status. Workday records the signed owner decision. An authorized operator on Marcomm Station runs the approved items individually. The manual runner has no polling action. The custodian can use [browser pickup](pickup-link.md) or the manual terminal command.
 
 - On 12 December the production broker and MCP producer were running image `gamcp-production:fcb07a54b136` with restart policy `unless-stopped`. The production tunnel was running. No source differences under `src/` were found between that revision and the checked branch. No Workday or broker redeployment was required. The reported Workday version is v23, environment revision 7.
 - The connected ChatGPT app exposed preparation, submission and status tools. A live status read matched the original successful request, item ID, manifest digest and final custody event. Four synthetic preparation results from that app passed offline validation in the pinned runner image with the expected requester and dependency structure. No synthetic request was submitted. The earlier production submission used the GAMCP producer. A separate live submission from the ChatGPT app was not performed in this check.

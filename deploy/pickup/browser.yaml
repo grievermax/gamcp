@@ -1,0 +1,35 @@
+name: gamcp-pickup
+x-base: &base
+  image: ${PICKUP_IMAGE:?Set the reviewed pickup image}
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: {driver: none}
+  ulimits:
+    core: 0
+  command: []
+services:
+  launcher:
+    <<: *base
+    user: '48064:48063'
+    entrypoint: [/app/.venv/bin/python, -B, /pickup/gateway.py]
+    environment:
+      PICKUP_ORIGIN: ${PICKUP_ORIGIN:?Set the HTTPS origin}
+      PICKUP_LOGIN: ${PICKUP_LOGIN:?Set the Tailscale login}
+    ports: ["127.0.0.1:${PICKUP_PORT:-8879}:8080"]
+    volumes: ["ipc:/ipc:ro"]
+    depends_on: [custody]
+  custody:
+    <<: *base
+    user: '48063:48063'
+    entrypoint: [/app/.venv/bin/python, -B, /pickup/custody.py]
+    network_mode: none
+    volumes:
+      - ipc:/ipc
+      - journal:/var/lib/gamcp-admin
+      - key:/etc/gamcp-pickup:ro
+volumes:
+  ipc: {}
+  journal: {external: true, name: "${PICKUP_JOURNAL:-gamcp-executor-state}"}
+  key: {external: true, name: "${PICKUP_KEY_VOLUME:-gamcp-onboarding-key}"}

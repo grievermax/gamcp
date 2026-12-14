@@ -1,0 +1,7 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+image=sha256:17e07ef3a2aa99f1d3b2354f3c5e3c990af71561ebfd16211b3607ea5225badd
+[[ $(docker image inspect gamcp-onboarding:local --format '{{.Id}}') == "$image" ]] || { echo 'Check onboarding image pin'; exit 1; }
+# Keep credentials, deployment settings and unrelated files outside the build.
+tar cf - Dockerfile gateway.py custody.py site -C ../../src/gamcp/hub worker.py | docker build -t "${1:?Supply an image tag}" -

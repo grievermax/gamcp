@@ -2,6 +2,7 @@ import argparse
 import hmac
 import json
 import os
+import re
 from uuid import UUID
 
 import uvicorn
@@ -83,6 +84,15 @@ def listing(db, query, registry):
 def application(config, registry=None, *, isolated=False):
     registry = registry or Registry()
     db_path = config["database"]
+    pickup_origin = config.get("pickup_origin")
+    if pickup_origin is not None and (
+        not isinstance(pickup_origin, str)
+        or not re.fullmatch(
+            r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){2}ts\.net",
+            pickup_origin,
+        )
+    ):
+        raise ValueError("Expected pickup_origin https://machine.tailnet.ts.net")
     if isolated and set(config) != {
         "database",
         "owner_subject",
@@ -152,7 +162,11 @@ def application(config, registry=None, *, isolated=False):
                 }
             elif path == PREFIX + "/submissions" and req.method == "POST":
                 registration, submission = registry.resolve(json.loads(raw), role)
-                result = {"request": store.submit(db, submission, role, registration)}
+                result = {
+                    "request": store.submit(
+                        db, submission, role, registration, pickup_origin=pickup_origin
+                    )
+                }
             elif req.method == "GET" and role == "executor":
                 result = store.attempt_state(
                     db, str(UUID(req.path_params["attempt"])), role

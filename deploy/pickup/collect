@@ -1,0 +1,19 @@
+#!/bin/bash
+# Runs in the custodian's terminal. Only a canonical native UUID crosses SSH.
+set -eu
+export LC_ALL=C
+if [[ $# != 1 || ! $1 =~ ^gamcp-pickup://collect/([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$ ]]; then
+    exit 2
+fi
+proposal=${BASH_REMATCH[1]}
+[[ -t 0 && -t 1 && -t 2 ]] || exit 2
+printf 'User creation proposal %s\n' "$proposal"
+read -r -p 'Verified this ID and account creation? Reveal once in this private terminal [y/N] ' answer
+[[ $answer == y || $answer == Y ]] || exit 0
+status=0
+ssh -tt gamcp-pickup "$proposal" || status=$?
+if [[ $status != 0 ]]; then
+    echo 'Pickup did not finish normally. Check the original custody record before retrying.'
+fi
+read -r -p 'Press Enter to close. '
+exit "$status"

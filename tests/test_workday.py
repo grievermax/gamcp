@@ -641,6 +641,55 @@ class WorkdayTest(unittest.TestCase):
         ):
             asyncio.run(call())
 
+    def test_pickup_link_is_pinned_to_original_user_review(self):
+        origin = "https://station.example.ts.net"
+        self.assertNotIn('"kind": "link"', json.dumps(self.state))
+        with (
+            TestClient(
+                broker.application({**self.config, "pickup_origin": origin})
+            ) as http,
+            patch.object(self, "http", http),
+        ):
+            self.assertEqual(self.submit(self.wire).json()["request"], self.state)
+            self.assertEqual(
+                self.submit({**self.wire, "pickup_origin": origin}).status_code, 422
+            )
+            rid, sha, ids, _ = self.onboarding_case(group_count=1)
+
+        # Read back from the original broker without the option.
+        row = self.http.get(
+            PREFIX + "/requests/" + str(rid), headers=self.headers("bff")
+        ).json()["request"]
+        links = [
+            (item["id"], field["value"])
+            for item in row["items"]
+            for field in item["fields"]
+            if field["kind"] == "link"
+        ]
+        self.assertEqual(links, [(ids[0], origin + "/#" + ids[0])])
+        claim = self.claim()
+        self.assertEqual(digest(canonical(claim["manifest"])), sha)
+        self.assertNotIn(origin, json.dumps(claim))
+        self.assertEqual(self.run_claim(claim)["status"], "succeeded")
+        result = self.http.get(
+            PREFIX + "/requests/" + str(rid), headers=self.headers("bff")
+        ).json()["request"]
+        self.assertEqual(row["items"][0]["fields"], result["items"][0]["fields"])
+        self.assertNotIn(self.api.calls[0][2]["password"], json.dumps(result))
+
+    def test_pickup_origin_rejects_untrusted_shapes(self):
+        for invalid in (
+            "http://station.example.ts.net",
+            "https://user@station.example.ts.net",
+            "https://station.example.ts.net.evil.com",
+            "https://station.example.ts.net/?url=evil",
+            "https://station.example.ts.net#fragment",
+            "",
+            42,
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                broker.application({**self.config, "pickup_origin": invalid})
+
     def test_review_derived_and_incomplete_rejected(self):
         self.assertEqual(
             self.state["items"][0]["target"], self.user.change.values["primaryEmail"]

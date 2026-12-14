@@ -1,0 +1,39 @@
+#!/bin/bash
+# Run once on the custodian's desktop, without sudo.
+set -eu
+cd "$(dirname "$0")"
+case "$(uname -s)" in
+    Darwin)
+        mkdir -p "$HOME/Applications"
+        app="$HOME/Applications/GAMCP Pickup.app"
+        [[ ! -e "$app" ]] || { echo "Move the existing $app aside before installing."; exit 1; }
+        osacompile -o "$app" launcher.applescript
+        install -m 700 collect "$app/Contents/Resources/collect"
+        plist="$app/Contents/Info.plist"
+        plutil -remove CFBundleIdentifier "$plist" 2>/dev/null || true
+        plutil -insert CFBundleIdentifier -string org.darulghufran.gamcp.pickup "$plist"
+        plutil -remove CFBundleURLTypes "$plist" 2>/dev/null || true
+        plutil -insert CFBundleURLTypes -json '[{"CFBundleURLName":"GAMCP Pickup","CFBundleURLSchemes":["gamcp-pickup"]}]' "$plist"
+        codesign --force --sign - "$app"
+        /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
+        ;;
+    Linux)
+        apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+        mkdir -p "$apps" "$HOME/.local/bin"
+        install -m 700 collect "$HOME/.local/bin/gamcp-pickup"
+        cat > "$apps/gamcp-pickup.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=GAMCP Pickup
+NoDisplay=true
+Terminal=true
+Exec="$HOME/.local/bin/gamcp-pickup" %u
+MimeType=x-scheme-handler/gamcp-pickup;
+DESKTOP
+        if command -v update-desktop-database >/dev/null; then
+            update-desktop-database "$apps"
+        fi
+        xdg-mime default gamcp-pickup.desktop x-scheme-handler/gamcp-pickup
+        ;;
+    *) echo 'Use macOS or an XDG Linux desktop.' >&2; exit 1 ;;
+esac

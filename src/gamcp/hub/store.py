@@ -60,7 +60,7 @@ def save(db, state):
     )
 
 
-def submit(db, sub, producer, registration):
+def submit(db, sub, producer, registration, *, pickup_origin=None):
     rid = str(sub.id)
     manifest = canonical(sub.model_dump(mode="json"))
     row = db.execute("SELECT manifest FROM requests WHERE id=?", (rid,)).fetchone()
@@ -69,6 +69,19 @@ def submit(db, sub, producer, registration):
             raise Problem("idempotency_conflict")
         return read(db, rid)
     items, expiry = registration.inspect(sub)
+    # Pin the non-secret launcher in the original review, including on replay
+    # after configuration changes. Only the custody journal determines readiness.
+    if pickup_origin and registration.definition == WORKFLOW:
+        for item in items:
+            if item["action"] == "user.create":
+                item["fields"].append(
+                    {
+                        "id": "password_pickup",
+                        "label": "Collect temporary password after creation",
+                        "kind": "link",
+                        "value": f"{pickup_origin}/#{item['id']}",
+                    }
+                )
     state = {
         "id": rid,
         "workflow": registration.definition,
