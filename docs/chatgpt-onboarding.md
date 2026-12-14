@@ -2,6 +2,10 @@
 
 Use **Ghufran Workspace GAM (Read)** in a private chat. Its production tools can prepare a directory change, submit it to Workday and read back the decision and audit trail. The owner decides in Workday. A separately authorized operator runs the [manual executor on Marcomm Station](workday-production-status.md#controlled-execution-and-handoff). Approval alone leaves the request waiting. Keep polling and its timer off.
 
+## Existing connector with batch execution enabled
+
+When the connector lists `execute_directory_batch`, the operator can authorize the exact Workday selection in one call. Follow the [batch procedure](executor-activation.md). Show the user all selected changes and get separate host authorization before invoking the tool. Keep the manual runner off during a batch. The full-approval requirement below applies to the manual runner. For a batch use the complete Workday-selected subset, including dependencies. Stop on any interruption and reconcile the original request.
+
 ## Prompt for the next request
 
 Provide the person's exact name split, primary address, OU and desired group addresses privately. Paste the following with that information.

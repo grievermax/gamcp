@@ -1,0 +1,37 @@
+# Opt in on a single-operator HTTP connector. The executor has no published port.
+services:
+  gamcp:
+    environment:
+      GAMCP_BATCH_OPERATOR_EMAIL: "${GAMCP_BATCH_OPERATOR_EMAIL:?Enroll the batch operator}"
+    networks: [default, batch]
+  directory-executor:
+    image: "${GAMCP_BATCH_IMAGE:?Pin the reviewed executor image}"
+    command: [--transport, streamable-http]
+    user: "48063:48063"
+    read_only: true
+    restart: unless-stopped
+    logging: {driver: none}
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ulimits:
+      core: 0
+    networks: [batch]
+    environment:
+      ACTIVATION_HOST: "${GAMCP_PUBLIC_HOST}"
+      ACTIVATION_ISSUER: "${GAMCP_ACCESS_ISSUER}"
+      ACTIVATION_AUDIENCE: "${GAMCP_ACCESS_AUDIENCE}"
+      ACTIVATION_OPERATOR_EMAIL: "${GAMCP_BATCH_OPERATOR_EMAIL}"
+    volumes:
+      - executor-trust:/etc/gamcp-admin:ro
+      - executor-journal:/var/lib/gamcp-admin
+      - executor-key:/etc/gamcp-pickup:ro
+      - executor-members:/profiles/members:ro
+      - executor-users:/profiles/users:ro
+networks:
+  batch: {}
+volumes:
+  executor-trust: {external: true, name: gamcp-executor-trust}
+  executor-journal: {external: true, name: gamcp-executor-state}
+  executor-key: {external: true, name: gamcp-onboarding-key}
+  executor-members: {external: true, name: gamcp-executor-oauth}
+  executor-users: {external: true, name: gamcp-users-oauth}

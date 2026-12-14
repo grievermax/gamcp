@@ -6,7 +6,7 @@ For production use [ChatGPT onboarding](chatgpt-onboarding.md) and the [manual e
 
 For optional one-click access from Workday, see [the tailnet pickup launcher](pickup-link.md).
 
-For a separate operator connection that allows a client agent to execute one approved directory batch, see [executor activation](executor-activation.md). This requires a broker upgrade and explicit host enrollment.
+For an operator connection or an opt-in batch tool on the existing single-operator HTTP connector, see [executor activation](executor-activation.md). This requires a broker upgrade and explicit host enrollment.
 
 ## Installation and enrollment
 

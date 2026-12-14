@@ -41,6 +41,11 @@ def build_server(public_host: str | None = None) -> FastMCP:
     if producer_config:
         from gamcp.hub.client import register as register_producer
         register_producer(server, producer_config)
+    operator = os.environ.get("GAMCP_BATCH_OPERATOR_EMAIL")
+    if public_host and operator:
+        from gamcp.hub.relay import register as register_relay
+
+        register_relay(server, public_host, operator)
     return server
 
 

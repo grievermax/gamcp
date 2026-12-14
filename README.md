@@ -4,7 +4,7 @@ GAMCP runs on Marcomm Station. It provides Google Workspace inventory, directory
 
 ## Connect
 
-The optional [directory batch executor MCP](docs/executor-activation.md) has its own operator connection. Only that connection exposes `execute_directory_batch`. It is disabled by default.
+The [directory batch executor](docs/executor-activation.md) is opt-in. A single-operator HTTP connector can expose `execute_directory_batch` alongside the reader tools. Its operator can execute an approved selection, even if the connector name still says “Read”. Local GAMCP stdio does not expose this tool.
 
 - **Codex on Marcomm Station** uses the `ghufran-gamcp` stdio registration under `mdgadmin`.
 - **ChatGPT web** requires a custom MCP server connection. In ChatGPT Plugins, select **Add custom MCP server**, enter the HTTPS MCP URL below, and choose **OAuth** with **Dynamic Client Registration (DCR)**. Connect with the account allowed by Cloudflare Access, then select the connected plugin in a new chat. [ChatGPT connection guide](https://developers.openai.com/api/docs/guides/custom-mcp-server)

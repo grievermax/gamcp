@@ -1,10 +1,10 @@
 # Execute one approved directory batch
 
-This optional MCP service is disabled by default. The Workspace reader can submit and inspect directory requests. To use `execute_directory_batch`, enroll a separate operator connection. Workday approval alone leaves a request waiting.
+This optional MCP service is disabled by default. The Workspace reader can submit and inspect directory requests. To use `execute_directory_batch`, enroll an operator using the shared HTTP connector or a dedicated connection. Workday approval alone leaves a request waiting.
 
 ## Authorization and use
 
-Treat access to this service as delegated execution authority for any eligible request within the installed profile. Use a trusted client that requires explicit operator confirmation of **one exact batch** before calling the tool. Disable automatic tool approval, retries, background tasks and polling. The server authenticates the operator connection and verifies each Workday receipt. It cannot verify that the client displayed a confirmation dialog. Keep this connection separate from the producer and BFF. Never give a remote agent Docker access, credentials, pickup access or a host shell.
+Treat access to this service as delegated execution authority for any eligible request within the installed profile. Use a trusted client that requires explicit operator confirmation of **one exact batch** before calling the tool. Disable automatic tool approval, retries, background tasks and polling. The server authenticates the operator connection and verifies each Workday receipt. It cannot verify that the client displayed a confirmation dialog. Keep the privileged executor identity, credentials and journal separate from the producer and BFF. Never give a remote agent Docker access, credentials, pickup access or a host shell.
 
 1. Submit one directory request containing up to 30 native proposals. For [onboarding](chatgpt-onboarding.md), keep one person per request and confirm group identities and inherited access independently. Read the original request once with `get_directory_approval`. Verify the Workday owner, digest, expiry and exact selected items including their dependencies.
 2. Ask the host operator to authorize those writes as a batch, including any deletions. Call `execute_directory_batch` once. Copy the request UUID, digest and all approved proposal UUIDs. These synthetic arguments illustrate a two-item selection.
@@ -54,7 +54,15 @@ docker compose -f deploy/pilot/activation.yaml --profile stdio build operator
 
 Record and pin the verified image ID before enabling access. The [Compose file](../deploy/pilot/activation.yaml) defaults to live external volumes. For an isolated deployment override every mounted volume name with synthetic resources and a test broker. For offline protocol tests use the image without any volumes or network. The automated suite uses temporary databases and an injected provider.
 
-Choose one transport.
+### Existing ChatGPT connector
+
+For a single-operator HTTP connector, layer [compose.batch.yaml](../compose.batch.yaml) after `compose.yaml` and `compose.approvals.yaml`. Set `GAMCP_BATCH_OPERATOR_EMAIL` explicitly to the enrolled Access user and `GAMCP_BATCH_IMAGE` to the reviewed activation image. This option uses only the restricted onboarding profiles. Start `directory-executor` and recreate `gamcp` using the matching server image. Leave the tunnel and existing hostname in place.
+
+The same authenticated connection now has execution authority. Review its tool permissions and require confirmation on every batch call. The connector forwards the original signed assertion to the executor on a private network. Both services check the operator identity. The executor has no published port. The connector never receives the privileged Google profiles, executor token, pickup key or journal. Local reader stdio is unchanged. To disable, first reconcile any active attempt, remove this override, recreate the connector and stop the private executor. Preserve all external volumes.
+
+### Dedicated operator connection
+
+As an alternative to the shared connector, choose one transport.
 
 - **Local stdio** — In a trusted host operator account, configure a fixed MCP launch command with the absolute path to the reviewed file. The operator's OS session authorizes this connection. Keep the command and Compose configuration under administrator control.
 
