@@ -257,6 +257,11 @@ def activate(
                 "/claims/batch",
                 {
                     **target.model_dump(mode="json"),
+                    **(
+                        {"authorization_id": config["active_grant"]["authorization_id"]}
+                        if "active_grant" in config
+                        else {}
+                    ),
                     "completed_attempt_ids": attempts,
                 },
             )["claim"]

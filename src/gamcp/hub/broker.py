@@ -26,7 +26,7 @@ from .registry import Registry
 from .security import actor_id, human, private_key, protected_config, sign_receipt
 
 
-def listing(db, query, registry):
+def listing(db, query, workflows, *, project=None):
     view = query.get("view", "review")
     if view not in {"review", "history", "in_progress"} or set(query) - {
         "view",
@@ -42,7 +42,15 @@ def listing(db, query, registry):
     page = []
     more = None
     for row in db.execute("SELECT rowid,id FROM requests ORDER BY rowid DESC"):
-        state = store.read(db, row["id"])
+        registration = store.registration_for(db, row["id"])
+        if project:
+            state = project(row["id"], registration)
+            if state is None:
+                continue
+        elif registration:
+            continue
+        else:
+            state = store.read(db, row["id"])
         if query.get("workflow") and query["workflow"] != state["workflow"]["id"]:
             continue
         search = query.get("query", "").casefold()
@@ -77,12 +85,12 @@ def listing(db, query, registry):
     return {
         "requests": page,
         "counts": counts,
-        "workflows": [w.definition for w in registry.entries.values()],
+        "workflows": workflows,
         "next_cursor": more,
     }
 
 
-def application(config, registry=None, *, isolated=False):
+def application(config, registry=None, *, isolated=False, adapters=None, push=None):
     registry = registry or Registry()
     db_path = config["database"]
     pickup_origin = config.get("pickup_origin")
@@ -154,6 +162,8 @@ def application(config, registry=None, *, isolated=False):
                     bytes(raw),
                 )
                 decision = Decision.model_validate_json(raw)
+                if store.registration_for(db, decision.id):
+                    raise store.Problem("not_found", 404)
                 if req.headers.get("idempotency-key") != str(decision.idempotency_key):
                     raise store.Problem("invalid_idempotency_key", 400)
                 result = {
@@ -174,10 +184,16 @@ def application(config, registry=None, *, isolated=False):
                 )
             elif req.method == "GET":
                 rid = req.path_params.get("rid")
+                if rid and store.registration_for(db, rid):
+                    raise store.Problem("not_found", 404)
                 result = (
                     {"request": store.read(db, rid)}
                     if rid
-                    else listing(db, req.query_params, registry)
+                    else listing(
+                        db,
+                        req.query_params,
+                        [w.definition for w in registry.entries.values()],
+                    )
                 )
                 if (
                     role == "producer"
@@ -262,9 +278,15 @@ def application(config, registry=None, *, isolated=False):
             (PREFIX + "/attempts/{attempt}/{operation}", "POST"),
             (PREFIX + "/attempts/{attempt}", "GET"),
         ]
-    return Starlette(
-        routes=[Route(path, handle, methods=[method]) for path, method in routes]
-    )
+    endpoints = [Route(path, handle, methods=[method]) for path, method in routes]
+    lifespan = None
+    if not isolated and "approval_hub" in config:
+        from .hub_v2 import Hub
+
+        hub = Hub(config, signing, secrets, adapters, push)
+        endpoints.extend(hub.routes())
+        lifespan = hub.lifespan
+    return Starlette(routes=endpoints, lifespan=lifespan)
 
 
 def main():

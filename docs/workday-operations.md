@@ -8,13 +8,17 @@ Keep explicit authorization for writes, including submissions, configuration, de
 
 ## Current production path
 
-For production use [ChatGPT onboarding](chatgpt-onboarding.md) and the [manual execution runbook](workday-production-status.md#controlled-execution-and-handoff). The deployed runner uses two restricted profiles. Keep the general polling executor and scheduling off. The generic installation and polling examples below describe a separate deployment mode.
+The [14 December 2026 SGT deployment](workday-production-status.md) enabled Approval Hub v2 for new GAMCP submissions. Follow [ChatGPT onboarding](chatgpt-onboarding.md) for one person at a time. The enrolled operator opens the [registered workflows queue](https://ihsan-dash.buildsyour.app/#approvals/workflows/v2/) or the private link `https://ihsan-dash.buildsyour.app/#approvals/workflows/v2/<request UUID>`.
 
-For optional one-click access from Workday, see [the tailnet pickup launcher](pickup-link.md).
+**Approve only** records the decision without dispatch. **Approve & Execute** explicitly grants host execution for the exact eligible selection as a separate authorization alongside approval. **Execute** supplies that authorization later for a previously approved selection within the original validity window. These Workday controls require no additional chat instruction. The authenticated push listener uses two restricted profiles. Keep polling, timers and automatic retries off.
 
-For an operator connection or an opt-in batch tool on the existing single-operator HTTP connector, see [executor activation](executor-activation.md). This requires a broker upgrade and explicit host enrollment.
+Execution covers one internal root-OU account with zero to three ordinary `MEMBER` additions, or one to three such additions for a single existing internal account. Keep pickup with the authorized custodian. See [private pickup](pickup-link.md), the [operator and integration guide](approval-hub-v2.md) and the [Workday registration guide](https://ihsan-dash.buildsyour.app/approval-integrations).
+
+Keep existing v1 records on v1. The separately authorized [legacy batch tool](executor-activation.md) and manual runner cannot execute v2 requests. Never resubmit a request on a different route.
 
 ## Installation and enrollment
+
+The following configuration describes the base broker and legacy v1 clients. Use the [v2 configuration and host enrollment](approval-hub-v2.md#authority-and-rollout) for the current production path. A new installation defaults to v1 until explicitly configured.
 
 Install this revision into dedicated, administrator-managed environments on the broker and executor hosts. The examples use `/opt/ghufran-gamcp/bin` for installed console scripts. Give each service its own non-login OS account and local state directory. Keep code and configuration protected from the MCP producer. The executor's existing fixed state directory is `/var/lib/gamcp-admin`. Both executor modes must point at this same directory and the same native approval database.
 
@@ -48,15 +52,10 @@ docker compose --env-file /home/mdgadmin/.config/gamcp/deployment.env \
 
 ## Submitting and executing
 
-1. Call `prepare_directory_change` once per operation. To create a user, use `resource=user`, `operation=create` and the required `primaryEmail`, `givenName`, `familyName`, and absolute `orgUnitPath`. For group membership use `resource=member`, `operation=create`, the stable group ID in `parent` and the member's `email` and `role` in `values`.
-2. Call `submit_directory_approval` with a freshly allocated request UUID, a reason, and `items`. Each item contains the original `approval_json` string including its final newline and `depends_on`, an array of native proposal UUIDs. For a new user and membership, use `[]` on creation and `[userProposalId]` on membership. Never put credentials in a proposal or reason. Retain the submission UUID. After a timeout call `get_directory_approval(request_id)` before considering a retry with the same ID and unchanged inputs.
-3. The Workday owner reviews the derived fields and dependency-closed selection on the connected Site. Approval records the human decision. The executor polls for eligible items under its dedicated account. Each call handles at most one new item and flushes pending result acknowledgments. A service timer can run the command periodically. For two approved items run it again after checking the first outcome.
-
-```sh
-/opt/ghufran-gamcp/bin/gamcp-workday-executor poll
-```
-
-4. Verify user creation with `get_directory_record(resource="user",identifier=primaryEmail)`. Verify a member and role with `list_directory_relationships(relationship="group_members",identifier=groupId)`, following all pages. For creation, supply the **native user proposal UUID** to the pickup command under the approved custodian's restricted OS authorization.
+1. Call `prepare_directory_change` once per operation. To create a user, use `resource=user`, `operation=create` and the required `primaryEmail`, `givenName`, `familyName`, and `orgUnitPath` set to `/`. For group membership use `resource=member`, `operation=create`, the stable group ID in `parent` and the member's primary `email` and `role` set to `MEMBER` in `values`. Keep default delivery.
+2. Call `submit_directory_approval` with a freshly allocated request UUID, a reason, and `items`. Each item contains the original `approval_json` string including its final newline and `depends_on`, an array of native proposal UUIDs. For a new user and membership, use `[]` on creation and `[userProposalId]` on each dependent membership. For membership-only requests use `[]` on each item. Never put credentials in a proposal or reason. Retain the submission UUID. After a timeout call `get_directory_approval(request_id)` before considering a retry with the same ID and unchanged inputs.
+3. Review the derived fields and dependency-closed selection in Workday. Only an explicit execution choice on an eligible v2 request queues a host dispatch. Inspect the saved outcome by request ID after a reported result. Do not poll or use a claim as a readiness check.
+4. Verify user creation with `get_directory_record(resource="user",identifier=primaryEmail)`. Verify a member and role with `list_directory_relationships(relationship="group_members",identifier=groupId)`, following all pages. For successful creation, use [private custodian pickup](pickup-link.md) or an authorized unrecorded terminal. In a legacy v1 installation, supply the **native user proposal UUID** to the pickup command under the approved custodian's restricted OS authorization.
 
 ```sh
 /opt/ghufran-gamcp/bin/gamcp-workday-executor pickup USER_PROPOSAL_UUID
@@ -66,20 +65,20 @@ The executor generates 24 random bytes, encrypts the temporary password and rese
 
 ## Recovery
 
-Inspect `get_directory_approval` with the original request UUID, the item's `execution.reference` and the broker's audit history. Check local `workday_attempts` and `approvals` by attempt and native UUID. Retrieve only IDs, outcomes, timestamps and custody status for diagnosis. An expired unstarted claim can be reserved again; a started or uncertain attempt stays consumed. For an ambiguous start, lost provider response, worker crash or restored database, pause polling for the affected integration and establish whether Google applied the exact operation. Compare user ID, primary email, OU, group, role and operation timestamps as applicable. Use the Workspace admin audit events and directory readback. An empty read or a timeout alone is insufficient evidence for a failed write.
+Inspect `get_directory_approval` with the original request UUID, the item's `execution.reference` and the broker's audit history. Check local `workday_attempts` and `approvals` by attempt and native UUID. Retrieve only IDs, outcomes, timestamps and custody status for diagnosis. Never redispatch an ambiguous v2 event. A started or uncertain attempt stays consumed. For an ambiguous start, lost provider response, worker crash or restored database, establish whether Google applied the exact operation. Compare user ID, primary email, OU, group, role and operation timestamps as applicable. Use the Workspace admin audit events and directory readback. An empty read or a timeout alone is insufficient evidence for a failed write.
 
-Once the original attempt is uncertain and the authorized operator has verified its outcome, record the relevant non-secret audit/reference ID. Use the actual outcome in the following command:
+Once the original attempt is uncertain and the authorized operator has verified its outcome, obtain explicit reconciliation authorization and record the relevant non-secret audit/reference ID. For **v2**, use the [v2 reporting and reconciliation commands](approval-hub-v2.md#recovery-and-rollback). For **legacy v1 only**, use the actual outcome with the original v1 executor.
 
 ```sh
 /opt/ghufran-gamcp/bin/gamcp-workday-executor reconcile ATTEMPT_UUID succeeded EVIDENCE_ID
 ```
 
-The other accepted outcome is `failed`. Reconciliation records evidence on the broker, updates an existing local journal entry and releases an unexpired reserved password only on verified success. It makes no Google write. Retry the original reconciliation after a lost acknowledgment. If the record lacks a local password reservation, or if the retrieval period has elapsed, use the organization's normal account recovery procedure. When provider evidence remains ambiguous, leave the attempt uncertain. A new approval requires fresh intent and fresh native bytes. Automatic rollback is outside this workflow.
+The other accepted outcome is `failed`. Reconciliation records evidence on the broker, updates an existing local journal entry and releases an unexpired reserved password only on verified success. It makes no Google write. After a lost acknowledgment, inspect the original attempt before considering an authorized retry of the same reconciliation. If the record lacks a local password reservation, or if the retrieval period has elapsed, use the organization's normal account recovery procedure. When provider evidence remains ambiguous, leave the attempt uncertain. A new approval requires fresh intent and fresh native bytes. Automatic rollback is outside this workflow.
 
 ## Workday handoff and validation
 
-After isolated validation, give the Workday owner the final origin and references to two independently transferred secrets for `WORKDAY_APPROVAL_API_URL`, `WORKDAY_APPROVAL_API_TOKEN` (broker `bff_token`) and `WORKDAY_APPROVAL_BFF_SIGNING_KEY` (broker `bff_signing_key`). Confirm the stable Sites user ID used for `owner_subject` through the owner identity path. The Workday side supplies its existing owner/CSRF controls. The owner initiates changes to the preview and production Sites. Coordinate the WhatsApp cutover separately so existing requests continue to have exactly one authoritative execution route.
+The [v2 guide](approval-hub-v2.md#authority-and-rollout) covers the dedicated v2 settings. For legacy v1, after isolated validation, give the Workday owner the final origin and references to two independently transferred secrets for `WORKDAY_APPROVAL_API_URL`, `WORKDAY_APPROVAL_API_TOKEN` (broker `bff_token`) and `WORKDAY_APPROVAL_BFF_SIGNING_KEY` (broker `bff_signing_key`). Confirm the stable Sites user ID used for `owner_subject` through the owner identity path. The Workday side supplies its existing owner/CSRF controls. The owner initiates changes to the preview and production Sites. Coordinate the WhatsApp cutover separately so existing requests continue to have exactly one authoritative execution route.
 
 In isolation, run the Python suite with Node on PATH. Test real BFF list/detail/decision/CSRF, scoped service identities, stale revisions, replay, partial selection, claims, crash recovery, key revocation, expiry and secret-free responses. Validate delegated Google permissions, one-time pickup custody, backups and evidence-based reconciliation before a production pilot. The checked-in commands and examples provision no live accounts or credentials by themselves.
 
-See [the isolated connection-test handoff](isolated-workday-handoff.md) for the test origin and owner enrollment. In executor-enabled deployments, record a completed, verified recipient handoff with `gamcp-workday-executor confirm-handoff USER_PROPOSAL_UUID`. A later poll publishes custody changes as audit events. Pickup alone leaves handoff pending.
+See [the isolated connection-test handoff](isolated-workday-handoff.md) for the test origin and owner enrollment. In executor-enabled deployments, record a completed, verified recipient handoff with `gamcp-workday-executor confirm-handoff USER_PROPOSAL_UUID`. Use the authorized reporting path for the original request version to publish custody changes as audit events. Pickup alone leaves handoff pending.

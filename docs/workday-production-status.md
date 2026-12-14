@@ -1,24 +1,40 @@
-# GAMCP and Workday production readiness
+# GAMCP and Workday production status
+
+## Production deployment, 14 December 2026 SGT
+
+The authorized rollout completed with **Workday v24, environment revision 8**, and **GAMCP runtime `hub-1bf4cf6d86a1`**. The `google-workspace.directory@1` registration is enabled. The production GAMCP producer uses Approval Hub v2 for new requests. Read-only checks verified the deployment and registration. The rollout made no live submissions or Google writes. There were no old execution grants to carry forward. A future provider write still needs its own authorization and independent verification.
+
+[Start one person's onboarding](chatgpt-onboarding.md) and review it in the [registered workflows queue](https://ihsan-dash.buildsyour.app/#approvals/workflows/v2/). The private review link is `https://ihsan-dash.buildsyour.app/#approvals/workflows/v2/<request UUID>`. See the [integration guide](https://ihsan-dash.buildsyour.app/approval-integrations) for other workflows.
+
+## Current authorization
+
+Follow the [permission boundary](workday-operations.md#permission-boundary). The rollout grants no standing permission to submit or execute directory changes. **Approve only** saves the decision without dispatch. **Approve & Execute** records the decision and separately authorizes the host for the exact eligible selection. **Execute** adds that authorization later to an eligible, unexpired approval. No extra chat instruction is needed. Keep polling and scheduling off.
+
+The restricted path supports one internal root-OU creation with up to three ordinary `MEMBER` additions, or one to three additions for the same existing internal account. Use a fresh request per person. Verify the actual results and handle [v2 recovery](approval-hub-v2.md#recovery-and-rollback) by original ID. Keep existing v1 requests on v1. The manually authorized legacy `execute_directory_batch` tool cannot act on v2.
+
+---
+
+## Historical deployment and pilot evidence
+
+Everything below records earlier deployments, authorizations and procedures. Preserve it for audit and recovery. The old image references, manual execution commands and prior decisions do not apply to new v2 work.
 
 The following readiness snapshot is from 12 December 2026 UTC. Both Google profiles are installed. Read-only checks passed for all four proposed accounts and all four target groups. The first account-only production write succeeded and was independently verified. One-time administrator pickup and verified recipient handoff are complete. No membership write has been tested. See the timestamped status below. The previous single-membership pilot is retired.
 
 ## Browser pickup update, 12 December 2026
 
-The production broker now uses `gamcp-production:pickup-4dbc612ac389`. The producer and manual runner are unchanged. The existing tailnet HTTPS route serves `gamcp-browser:dec12-v2` from the private pickup Compose project. The network-disabled custody process shares the existing journal and key. Reporting and verified handoff remain manual. The previous static launcher configuration is saved as `compose.static.yaml` in the deployment directory.
+At that point the production broker used `gamcp-production:pickup-4dbc612ac389`. The producer and manual runner were unchanged. The existing tailnet HTTPS route serves `gamcp-browser:dec12-v2` from the private pickup Compose project. The network-disabled custody process shares the existing journal and key. Reporting and verified handoff remain manual. The previous static launcher configuration is saved as `compose.static.yaml` in the deployment directory.
 
 All 43 isolated tests passed. Browser tests with synthetic data covered mobile and desktop widths, one-time decryption and rejection of repeated pickup. The live page and encrypted sample exchange were verified separately. The deployment host was denied by the live identity check as expected. A signed-in custodian device still needs to run the sample to verify the complete live path. No production pickup was performed during deployment.
 
-## Production deployment
+## Historical v1 deployment, 12 December 2026
 
-[Start the next onboarding in ChatGPT](chatgpt-onboarding.md). The existing single-operator HTTP connector can prepare, submit and inspect requests, then relay [one approved batch](executor-activation.md) to the private executor. Workday records the signed owner decision. The operator must separately authorize execution. The manual runner remains available for individually authorized onboarding items. Use only one execution path at a time. The manual runner has no polling action. The custodian can use [browser pickup](pickup-link.md) or the manual terminal command.
+The v1 single-operator HTTP connector could prepare, submit and inspect requests, then relay [one approved batch](executor-activation.md) to the private executor after separate operator authorization. A manual runner handled individually authorized onboarding items. The custodian could use [browser pickup](pickup-link.md) or the manual terminal command.
 
 - On 12 December the production broker and MCP producer were running image `gamcp-production:fcb07a54b136` with restart policy `unless-stopped`. The production tunnel was running. No source differences under `src/` were found between that revision and the checked branch. No Workday or broker redeployment was required. The reported Workday version is v23, environment revision 7.
 - The connected ChatGPT app exposed preparation, submission and status tools. A live status read matched the original successful request, item ID, manifest digest and final custody event. Four synthetic preparation results from that app passed offline validation in the pinned runner image with the expected requester and dependency structure. No synthetic request was submitted. The earlier production submission used the GAMCP producer. A separate live submission from the ChatGPT app was not performed in this check.
 - All 35 isolated tests passed again with Node available, including the full synthetic onboarding flow and signature interoperability. Compose validation passed. The installed membership profile completed read-only membership checks covering direct and nested access on all four intended group IDs for the account without group assignments. Each returned absent. A real membership insert still needs its first authorized trial. No other user was processed.
 
-## Current authorization
-
-Follow the [permission boundary](workday-operations.md#permission-boundary) for read-only checks, preflight and writes.
+## Historical authorization, 12 December 2026
 
 **Hold further production writes.** The operator separately authorized one production execution for the approved account-only request. That authority was consumed. Do not repeat the creation. Keep scheduling and general polling off. The original administrator remains selected. On Marcomm Station, `~/.config/gamcp-production/onboarding-review.json` and the adjacent `onboarding-review-notes.json` are owner-only (0600). The notes identify the unchanged draft by SHA-256 and record the operator's timing and custody decisions. These files have no execution authority. Keep personnel details and group IDs out of this public repository.
 
@@ -130,6 +146,8 @@ onboarding_command --no-deps -T runner preflight "${EMAIL:?}"
 
 ### Controlled execution and handoff
 
+**Historical v1 procedure.** For v2 use the [current onboarding guide](chatgpt-onboarding.md) and [v2 reporting and recovery procedure](approval-hub-v2.md#recovery-and-rollback). Keep custody and verified handoff separate from execution.
+
 Start in the checkout on Marcomm Station. Confirm the deployed image before using the manual services. Set shell variables from the private, verified request and independent Google readback for this person only. Copy values individually. Never evaluate command text supplied in a request.
 
 ```sh
@@ -178,7 +196,7 @@ onboarding_command runner report
 - Two existing GAM profiles share one installed OAuth client and an active Workspace super administrator identity. The directory token is limited to directory reads and the reporting token to audit and usage reads. Neither supplies the pilot grant. At that stage Google had recorded the operator’s separate grant and the executor had no enrolled profile. Live directory reads found 76 users and 36 groups. Names and aliases identified no dedicated test pair. The project group is operational. Its message history, resource access and distribution effects have not been established.
 - No production Workday defect has been observed. Polling and its timer are off. The broker and producer remain independent of the staged executor.
 
-## Prepared on Marcomm Station
+## Historical preparation on Marcomm Station
 
 The recommended host is Marcomm Station because it owns the broker and the available replay state. Its Docker administrators are within the trust boundary. The dedicated non-login Linux account `gamcp-executor` (UID/GID 48063) is scoped to the new pilot image. The [manual Compose project](../deploy/pilot/compose.yaml) has no default service, daemon or timer. The image's default operation is local inspection. It uses a read-only root filesystem and read-only trust and OAuth mounts.
 
@@ -282,7 +300,7 @@ docker compose -f deploy/pilot/compose.yaml run --rm executor execute-approved-m
 
 8. Read the exact request and member role back from Workday and Google. Compare the admin audit event and journal. Any subsequent removal requires a separate decision.
 
-## Recovery
+## Historical pilot recovery
 
 At 04:31:17 UTC on 12 December 2026, with the runner stopped and no actionable work, concurrent read transactions established a common cutoff for SQLite online backups. The files are `broker-20261212T043117Z.sqlite3` in `gamcp-production-backups` and `executor-20261212T043117Z.sqlite3` in `gamcp-executor-backup`. Both files are root-only mode 0400. A separate network-disabled restore to temporary memory passed integrity checks and matched the manifest, consumed native UUID, successful attempt, cleared password field and all four custody states. The restored queue had no pending or waiting requests. These same-host snapshots cover the first completed case only. They cannot recover a lost host or later changes.
 

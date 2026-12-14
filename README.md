@@ -47,4 +47,4 @@ Based on [GAMCP](https://github.com/ktibbs9417/gamcp), which uses [GAM7](https:/
 
 ## Workday approvals
 
-The production Workday broker accepts immutable directory proposals and verified owner decisions. A separate [manual executor](docs/workday-production-status.md#controlled-execution-and-handoff) verifies Ed25519 receipts before using the operation-specific Google profile. Polling is disabled. See the [architecture](architecture.md), [operator runbook](docs/workday-operations.md), and [agent guidance](AGENTS.md).
+New production requests use [Approval Hub v2](docs/approval-hub-v2.md). In [Workday](https://ihsan-dash.buildsyour.app/#approvals/workflows/v2/), **Approve only** saves the decision. **Approve & Execute** or a later **Execute** explicitly authorizes the restricted host executor for the exact eligible selection. Dispatch uses an authenticated push. Polling stays off. Existing v1 records stay on v1. See the [architecture](architecture.md), [operator runbook](docs/workday-operations.md), and [agent guidance](AGENTS.md).

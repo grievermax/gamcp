@@ -35,6 +35,7 @@ def initialize(path):
     with transaction(path) as db:
         for sql in (
             "CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, manifest BLOB NOT NULL, state TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS hub_requests(request_id TEXT PRIMARY KEY, registration TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS artifacts(id TEXT PRIMARY KEY, request_id TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS decisions(principal TEXT, key TEXT, fingerprint TEXT, request_id TEXT, PRIMARY KEY(principal,key))",
             "CREATE TABLE IF NOT EXISTS attestations(jti TEXT PRIMARY KEY, principal TEXT, key TEXT, fingerprint TEXT)",
@@ -60,12 +61,21 @@ def save(db, state):
     )
 
 
-def submit(db, sub, producer, registration, *, pickup_origin=None):
+def registration_for(db, rid):
+    row = db.execute(
+        "SELECT registration FROM hub_requests WHERE request_id=?", (rid,)
+    ).fetchone()
+    return row[0] if row else None
+
+
+def submit(
+    db, sub, producer, registration, *, pickup_origin=None, hub_registration=None
+):
     rid = str(sub.id)
     manifest = canonical(sub.model_dump(mode="json"))
     row = db.execute("SELECT manifest FROM requests WHERE id=?", (rid,)).fetchone()
     if row:
-        if manifest != row[0]:
+        if manifest != row[0] or registration_for(db, rid) != hub_registration:
             raise Problem("idempotency_conflict")
         return read(db, rid)
     items, expiry = registration.inspect(sub)
@@ -108,6 +118,8 @@ def submit(db, sub, producer, registration, *, pickup_origin=None):
     except sqlite3.IntegrityError:
         raise Problem("native_proposal_already_submitted") from None
     db.execute("INSERT INTO requests VALUES(?,?,?)", (rid, manifest, canonical(state)))
+    if hub_registration:
+        db.execute("INSERT INTO hub_requests VALUES(?,?)", (rid, hub_registration))
     event(db, rid, "submitted", producer, "Request prepared")
     return read(db, rid)
 
@@ -210,7 +222,7 @@ def persist(db, state):
     save(db, {k: v for k, v in state.items() if k != "events"})
 
 
-def decide(db, decision, principal, subject, jti, raw):
+def replayed(db, decision, principal, jti, raw):
     rid, key = decision.id, str(decision.idempotency_key)
     attested_body = digest(raw)
     fingerprint = digest(canonical(decision.model_dump(mode="json", exclude_none=True)))
@@ -232,6 +244,20 @@ def decide(db, decision, principal, subject, jti, raw):
         if recorded["fingerprint"] != fingerprint:
             raise Problem("idempotency_conflict")
         return read(db, recorded["request_id"])
+    db.execute(
+        "INSERT INTO decisions VALUES(?,?,?,?)", (principal, key, fingerprint, rid)
+    )
+
+
+def decide(db, decision, principal, subject, jti, raw):
+    existing = replayed(db, decision, principal, jti, raw)
+    if existing:
+        return existing
+    return apply_decision(db, decision, subject)
+
+
+def apply_decision(db, decision, subject):
+    rid = decision.id
     state = read(db, rid)
     if (
         state["revision"] != decision.expected_revision
@@ -266,9 +292,6 @@ def decide(db, decision, principal, subject, jti, raw):
             if item["id"] not in selected:
                 item["execution"] = {"status": "skipped"}
     persist(db, state)
-    db.execute(
-        "INSERT INTO decisions VALUES(?,?,?,?)", (principal, key, fingerprint, rid)
-    )
     event(db, rid, decision.decision, subject, "Human decision recorded")
     return read(db, rid)
 
@@ -301,7 +324,8 @@ def next_batch_item(state, target):
 
 
 def claim(db, executor, registry, *, target=None):
-    query = "SELECT id FROM requests WHERE json_extract(state,'$.decision.status')='approved'"
+    query = """SELECT id FROM requests WHERE json_extract(state,'$.decision.status')='approved'
+        AND NOT EXISTS (SELECT 1 FROM hub_requests WHERE request_id=requests.id)"""
     if target:
         ids = db.execute(query + " AND id=?", (str(target.request_id),))
     else:
@@ -331,21 +355,25 @@ def claim(db, executor, registry, *, target=None):
                 and item["execution"]["status"] == "not_started"
                 and set(item["depends_on"]) <= succeeded
             ):
-                attempt = str(uuid4())
-                until = (now() + timedelta(seconds=90)).isoformat()
-                db.execute(
-                    "INSERT INTO attempts VALUES(?,?,?,?,?,?)",
-                    (attempt, state["id"], item["id"], executor, until, "claimed"),
-                )
-                item["execution"] = {"status": "claimed", "reference": attempt}
-                state["execution_status"] = aggregate(state)
-                persist(db, state)
-                event(db, state["id"], "claimed", executor, f"{item['id']} claimed")
-                manifest = db.execute(
-                    "SELECT manifest FROM requests WHERE id=?", (state["id"],)
-                ).fetchone()[0]
-                return state, item["id"], attempt, manifest
+                return reserve(db, state, item, executor)
     return None
+
+
+def reserve(db, state, item, executor):
+    attempt = str(uuid4())
+    until = (now() + timedelta(seconds=90)).isoformat()
+    db.execute(
+        "INSERT INTO attempts VALUES(?,?,?,?,?,?)",
+        (attempt, state["id"], item["id"], executor, until, "claimed"),
+    )
+    item["execution"] = {"status": "claimed", "reference": attempt}
+    state["execution_status"] = aggregate(state)
+    persist(db, state)
+    event(db, state["id"], "claimed", executor, f"{item['id']} claimed")
+    manifest = db.execute(
+        "SELECT manifest FROM requests WHERE id=?", (state["id"],)
+    ).fetchone()[0]
+    return state, item["id"], attempt, manifest
 
 
 def transition(db, attempt_id, executor, outcome):

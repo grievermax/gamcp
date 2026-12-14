@@ -28,7 +28,12 @@ CONFIG = "/etc/gamcp-admin/workday.json"
 
 
 def inspect_claim(claim, config):
-    signed = verify_receipt(claim["receipt"], config)
+    if "active_grant" in config:
+        from .dispatch import RECEIPT, verify
+
+        signed = verify(claim["receipt"], config, RECEIPT)
+    else:
+        signed = verify_receipt(claim["receipt"], config)
     manifest = claim["manifest"]
     sub = Submission.model_validate(manifest)
     if (
@@ -81,10 +86,26 @@ def report(client, attempt, outcome):
         raise ValueError("Unconfirmed result receipt")
 
 
+def report_scope(db, client):
+    # Existing untagged attempts belong to v1. Keep one UUID ledger for all paths.
+    db.execute("""CREATE TABLE IF NOT EXISTS workday_routes(
+        attempt TEXT PRIMARY KEY, registration TEXT NOT NULL)""")
+    return getattr(client, "registration", "")
+
+
+def tag_attempt(db, client, attempt):
+    registration = report_scope(db, client)
+    if registration:
+        db.execute("INSERT INTO workday_routes VALUES(?,?)", (attempt, registration))
+
+
 def flush(path, client):
     with transaction(path) as db:
+        scope = report_scope(db, client)
         rows = db.execute(
-            "SELECT id,outcome FROM workday_attempts WHERE reported=0 AND outcome!='started'"
+            """SELECT id,outcome FROM workday_attempts LEFT JOIN workday_routes ON attempt=id
+            WHERE reported=0 AND outcome!='started' AND COALESCE(registration,'')=?""",
+            (scope,),
         ).fetchall()
     for row in rows:
         report(client, row["id"], row["outcome"])
@@ -95,9 +116,14 @@ def flush(path, client):
 
     # Preserve pickup-before-handoff order across disconnected polls and lost acknowledgments.
     with transaction(path) as db:
-        rows = db.execute("""SELECT o.rowid, o.status, (
+        rows = db.execute(
+            """WITH pending AS (SELECT o.rowid AS seq, o.status, (
             SELECT a.id FROM workday_attempts a WHERE a.proposal_id=o.proposal_id ORDER BY a.rowid LIMIT 1
-        ) AS attempt FROM custody_outbox o WHERE o.reported=0 ORDER BY o.rowid""").fetchall()
+        ) AS attempt FROM custody_outbox o WHERE o.reported=0)
+        SELECT seq AS rowid,status,attempt FROM pending LEFT JOIN workday_routes USING(attempt)
+        WHERE COALESCE(registration,'')=? ORDER BY seq""",
+            (scope,),
+        ).fetchall()
     for row in rows:
         receipt = client.post(
             "/attempts/" + row["attempt"] + "/custody", {"status": row["status"]}
@@ -134,7 +160,12 @@ def confirm_handoff(path, proposal_id):
 def execute_claim(claim, config, client, api, path, *, created_user_ids=None):
     proposal, attempt, signed = inspect_claim(claim, config)
     key = str(proposal.proposal_id)
-    start = client.post("/attempts/" + attempt + "/start", {})
+    authorization = {}
+    if "active_grant" in config:
+        if getattr(client, "registration", None) != signed["registration_sha256"]:
+            raise ValueError("Incorrect reporting scope")
+        authorization = {"authorization_id": signed["authorization_id"]}
+    start = client.post("/attempts/" + attempt + "/start", authorization)
     if start != {"attempt_id": attempt, "status": "started"}:
         raise ValueError("Unconfirmed start")
     # Once the start has been consumed, only this invocation can call the provider.
@@ -159,6 +190,7 @@ def execute_claim(claim, config, client, api, path, *, created_user_ids=None):
                 "INSERT INTO workday_attempts(id,proposal_id,outcome) VALUES(?,?,'started')",
                 (attempt, key),
             )
+            tag_attempt(db, client, attempt)
             if (proposal.change.resource, proposal.change.operation) == (
                 "user",
                 "create",
@@ -215,6 +247,7 @@ def execute_claim(claim, config, client, api, path, *, created_user_ids=None):
                 "INSERT INTO workday_attempts(id,proposal_id,outcome) VALUES(?,?,?)",
                 (attempt, key, outcome),
             )
+            tag_attempt(db, client, attempt)
     flush(path, client)
     return {"attempt_id": attempt, "proposal_id": key, "status": outcome}
 
@@ -273,8 +306,13 @@ def reconcile(path, client, attempt, outcome, evidence):
         local = db.execute(
             "SELECT proposal_id,outcome FROM workday_attempts WHERE id=?", (attempt,)
         ).fetchone()
+        scope = report_scope(db, client)
+        route = db.execute(
+            "SELECT registration FROM workday_routes WHERE attempt=?", (attempt,)
+        ).fetchone()
         if local and (
-            local["proposal_id"] != record["proposal_id"]
+            (route[0] if route else "") != scope
+            or local["proposal_id"] != record["proposal_id"]
             or local["outcome"] not in ("uncertain", "started", outcome)
         ):
             raise ValueError("Local journal conflicts with reconciliation")

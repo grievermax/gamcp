@@ -15,10 +15,11 @@ from .security import protected_config
 
 
 class Client:
-    def __init__(self, origin, token):
+    def __init__(self, origin, token, *, version="v1"):
         url = urlsplit(origin)
         if (
-            url.scheme != "https"
+            version not in {"v1", "v2"}
+            or url.scheme != "https"
             or not url.hostname
             or url.username
             or url.password
@@ -26,6 +27,7 @@ class Client:
             or len(token) < 32
         ):
             raise ValueError("Expected an HTTPS approval origin and scoped token")
+        self.prefix = PREFIX if version == "v1" else "/api/approvals/v2"
         self.origin = origin
         self.token = token
 
@@ -35,7 +37,7 @@ class Client:
     def request(self, method, path, data=None):
         with httpx.stream(
             method,
-            self.origin + PREFIX + path,
+            self.origin + self.prefix + path,
             json=data,
             timeout=20,
             headers={"Authorization": "Bearer " + self.token},
@@ -56,7 +58,11 @@ class Client:
 
 def register(server, config_path):
     config = protected_config(config_path)
-    client = Client(config["origin"], config["producer_token"])
+    client = Client(
+        config["origin"],
+        config["producer_token"],
+        version=config.get("api_version", "v1"),
+    )
 
     @server.tool(
         annotations={

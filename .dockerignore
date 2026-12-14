@@ -8,6 +8,7 @@
 !src/gamcp/
 !src/gamcp/**
 !deploy/pilot/activation.py
+!deploy/pilot/dispatch_listener.py
 !deploy/pilot/onboarding.py
 !deploy/pilot/membership.py
 !deploy/pilot/import_profile.py

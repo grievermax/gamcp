@@ -13,7 +13,7 @@ COPY src/gamcp ./src/gamcp
 RUN uv sync --locked --no-dev --no-editable --python /usr/bin/python3
 
 FROM runtime AS activation
-COPY deploy/pilot/activation.py deploy/pilot/onboarding.py deploy/pilot/membership.py deploy/pilot/import_profile.py ./deploy/pilot/
+COPY deploy/pilot/dispatch_listener.py deploy/pilot/activation.py deploy/pilot/onboarding.py deploy/pilot/membership.py deploy/pilot/import_profile.py ./deploy/pilot/
 USER 48063:48063
 ENTRYPOINT ["/app/.venv/bin/python", "-m", "deploy.pilot.activation"]
 

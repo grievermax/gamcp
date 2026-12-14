@@ -66,7 +66,7 @@ def public_key(value):
     return key
 
 
-def human(token, key, subject, raw):
+def human(token, key, subject, raw, *, path=DECISIONS):
     try:
         if jwt.get_unverified_header(token) != {
             "alg": "HS256",
@@ -87,7 +87,7 @@ def human(token, key, subject, raw):
             or not 0 < claims["exp"] - claims["iat"] <= 60
             or claims["sub"] != subject
             or claims.get("method") != "POST"
-            or claims.get("path") != DECISIONS
+            or claims.get("path") != path
             or claims.get("body_sha256") != digest(raw)
         ):
             raise ValueError()
